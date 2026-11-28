@@ -507,6 +507,7 @@ class ExplorationPilot:
         self.water_turn = False
         self.walking_speed = WalkingSpeed()
         self.slow_turns = 0
+        self.sliding_turns = 0
         self.journey = deque(maxlen=721)
         self.abandoned_courses = deque(maxlen=24)
         self.journey_time = self.journey_distance = 0.
@@ -706,9 +707,10 @@ class ExplorationPilot:
             failed = sum(100 * max(0., 1 - abs(angle_delta(bearing, heading)) / (math.pi / 3))
                          for origin, heading, _ in self.abandoned_courses
                          if math.dist(origin[:2], position[:2]) < 30)
-            return retracing + failed + abs(angle_delta(bearing, facing))
+            turn = abs(angle_delta(bearing, facing))
+            return (failed >= 50, turn > math.pi / 2 + .01, turn, retracing + failed)
 
-        candidates = [self.forward_heading + step * math.pi / 6 for step in range(1, 12)]
+        candidates = [facing + step * math.pi / 6 for step in range(-5, 7)]
         ranked = [(score(bearing), bearing) for bearing in candidates]
         self.course = self.forward_heading = min(ranked)[1]
         self.route_changes += 1
@@ -813,7 +815,8 @@ class ExplorationPilot:
                      and not replanned and abs(angle_delta(self.course, facing)) <= .25)
         if not measuring:
             self.walking_speed.pause()
-        slow = self.walking_speed.observe(position, now) if measuring else False
+        slow = self.walking_speed.observe(position, now, facing) if measuring else False
+        sliding = slow and self.walking_speed.sliding
         moved = 0 if self.progress_origin is None else math.dist(position[:2], self.progress_origin[:2])
         if self.progress_origin is None or moved >= .65:
             self.distance_since_recovery += moved
@@ -823,6 +826,7 @@ class ExplorationPilot:
         if slow or (moved < .65 and now - self.progress_at >= 3):
             self.stalls += int(not slow)
             self.slow_turns += int(slow)
+            self.sliding_turns += int(sliding)
             self.attempts += int(not slow)
             self.progress_origin, self.progress_at = position, now
             self.distance_since_recovery = 0.
@@ -838,10 +842,14 @@ class ExplorationPilot:
                 self.status = 'wall recovery: trying a jump'
                 return self.course, True, self.status
             self.course = facing - math.pi / 6
+            if sliding:
+                self.course = facing + math.copysign(math.pi / 6,
+                    angle_delta(self.walking_speed.travel_heading, facing))
             if self.history and self.history_session:
-                self.history.event('slow_movement' if slow else 'stall_recovery', {
+                self.history.event('wall_sliding' if sliding else 'slow_movement' if slow else 'stall_recovery', {
                     'position': position, 'action': 'turn', 'attempt': self.attempts,
                     'course': self.course, 'forward_heading': self.forward_heading,
+                    'travel_heading': self.walking_speed.travel_heading,
                     'speed': self.walking_speed.speed, 'normal_speed': self.walking_speed.expected,
                     'threshold': self.walking_speed.threshold})
             self.walking_speed.pause()
@@ -877,7 +885,7 @@ class ExplorationPilot:
         if replanned:
             self.status = 'exploring: abandoned looping heading; following a new course'
         elif slow and moving:
-            self.status = 'wall recovery: slow movement; adjusting course'
+            self.status = 'wall recovery: sliding; adjusting course' if sliding else 'wall recovery: slow movement; adjusting course'
         self.terrain.sensor.pump(now)
         return self.course, moving, self.status
 
@@ -894,6 +902,7 @@ class ExplorationPilot:
                 'water_turn': self.water_turn,
                 'walking_speed': self.walking_speed.speed, 'normal_speed': self.walking_speed.expected,
                 'slow_turns': self.slow_turns,
+                'sliding_turns': self.sliding_turns,
                 'jump_recovery': self.request_jump, 'corridor': [], 'checking_direction': None}
 
 

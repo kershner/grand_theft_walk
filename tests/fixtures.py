@@ -7,7 +7,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from core.classic import SAVE_SIZE
-from games import GAMES, GameProfile
 
 
 class StateTestCase(unittest.TestCase):
@@ -15,10 +14,6 @@ class StateTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             with patch('core.files.DATABASE', Path(folder) / 'state.sqlite3'):
                 return super().run(result)
-
-
-def legacy_game_profile():
-    return patch.dict(GAMES, {"synthetic_legacy": GameProfile("synthetic_legacy", "GTA III", "gta3.exe", "Grand Theft Auto III")})
 
 
 def checkpoint(marker=0):

@@ -1,0 +1,108 @@
+"""Pedestrian path parsing, mission junctions, and smooth turning."""
+
+from tests.fixtures import StateTestCase
+import math
+import random
+import struct
+import unittest
+
+from core.navigation import (
+    Node,
+    PedestrianGraph,
+    PedestrianNavigator,
+    SmoothTurn,
+    angle_delta,
+    heading_to,
+    read_area,
+)
+
+
+def graph_fixture():
+    positions = [(0, 0, 0), (0, -6, 0), (-6, 0, 0), (6, 0, 0), (0, 6, 0)]
+    return PedestrianGraph(
+        [
+            Node(
+                (0, i),
+                position,
+                tuple(((0, j), j == 3) for j in (range(1, 5) if i == 0 else [0])),
+            )
+            for i, position in enumerate(positions)
+        ]
+    )
+
+
+class GraphTests(StateTestCase):
+    def test_heading_and_wrap_match_game_convention(self):
+        self.assertAlmostEqual(heading_to((0, 0), (1, 0)), -math.pi / 2)
+        self.assertAlmostEqual(heading_to((0, 0), (-1, 0)), math.pi / 2)
+        self.assertAlmostEqual(angle_delta(-math.pi + 0.1, math.pi - 0.1), 0.2)
+
+    def test_parser_excludes_vehicle_nodes_and_retains_crossing_links(self):
+        count, links = 3, 2
+        allocated = links + 192
+        nodes_at = 20
+        links_at = nodes_at + count * 28
+        crossing_at = links_at + allocated * 4 + links * 2 + allocated
+        data = bytearray(crossing_at + allocated)
+        struct.pack_into("<5I", data, 0, count, 1, 2, 0, links)
+        for i in range(count):
+            at = nodes_at + i * 28
+            struct.pack_into("<3h", data, at + 8, i * 16, 0, 0)
+            struct.pack_into("<3H", data, at + 16, max(0, i - 1), 4, i)
+            data[at + 24] = 1
+        struct.pack_into("<4H", data, links_at, 4, 2, 4, 1)
+        data[crossing_at] = 1
+        nodes = read_area(data, 4)
+        self.assertEqual([node.key for node in nodes], [(4, 1), (4, 2)])
+        self.assertEqual(nodes[0].position, (2, 0, 0))
+        self.assertEqual(nodes[0].links, (((4, 2), True),))
+        with self.assertRaisesRegex(ValueError, "Truncated"):
+            read_area(data[:-1], 4)
+        data[nodes_at + 28 + 24] |= 0x80
+        self.assertEqual(len(read_area(data, 4)), 1)
+
+
+class SmoothTurnTests(StateTestCase):
+
+    def test_acceleration_and_speed_limit_prevent_large_mouse_bursts(self):
+        turn = SmoothTurn()
+        amounts = [turn.step(10000, i * 0.05) for i in range(40)]
+        self.assertLessEqual(amounts[0], 1)
+        self.assertTrue(all(abs(amount) <= 8 for amount in amounts))
+        self.assertLessEqual(turn.velocity, 160)
+
+    def test_reversal_brakes_before_turning_other_way(self):
+        turn = SmoothTurn()
+        for i in range(20):
+            turn.step(160, i * 0.05)
+        turn.step(-160, 1.0)
+        self.assertGreater(turn.velocity, 0)
+        for i in range(1, 25):
+            turn.step(-160, 1.0 + i * 0.05)
+        self.assertLess(turn.velocity, 0)
+
+
+class NavigatorTests(StateTestCase):
+
+
+    def setUp(self):
+        self.navigator = PedestrianNavigator(graph_fixture(), rng=random.Random(0))
+        self.navigator.target, self.navigator.previous = (0, 0), (0, 1)
+
+
+    def test_left_and_right_are_consumed_at_next_junction(self):
+        self.navigator.turn = "left"
+        self.assertEqual(self.navigator.waypoint((0, 0, 0), 0, 0, 0), (-6, 0, 0))
+        self.assertIsNone(self.navigator.turn)
+        self.setUp()
+        self.navigator.turn = "right"
+        self.assertEqual(self.navigator.waypoint((0, 0, 0), 0, 0, 0), (6, 0, 0))
+        self.assertTrue(self.navigator.crossing)
+
+    def test_reverses_on_a_real_dead_end(self):
+        self.navigator.target, self.navigator.previous = (0, 4), (0, 0)
+        self.assertEqual(self.navigator.waypoint((0, 6, 0), 0, 0, 0), (0, 0, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

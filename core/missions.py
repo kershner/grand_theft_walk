@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from core.files import write_state, read_state, state_exists, delete_state, state_paths
+from core.navigation import angle_delta, heading_to
 from core.runtime import mission_distance
 
 
@@ -236,6 +237,12 @@ class MissionSystem:
         if len(destinations) < len(BALLOT_CHOICES):
             self.error = "Waiting for at least three reachable named mission areas."
             return
+        heading = state.get('camera_heading')
+        heading = state.get('heading') if heading is None else heading
+        if heading is not None:
+            position = tuple(state['position'][axis] for axis in ('x', 'y', 'z'))
+            destinations = sorted(destinations, key=lambda destination: abs(angle_delta(
+                heading_to(position, destination['position']), heading)))[:len(BALLOT_CHOICES)]
         options = self.rng.sample(destinations, len(BALLOT_CHOICES))
         self.data["poll"] = {
             "id": uuid.uuid4().hex,

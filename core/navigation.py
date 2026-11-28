@@ -160,6 +160,8 @@ class WalkingSpeed:
         self.speed = None
         self.expected = 1.0
         self.last_correction = float('-inf')
+        self.heading = self.travel_heading = None
+        self.sliding = False
 
     @property
     def threshold(self):
@@ -168,8 +170,12 @@ class WalkingSpeed:
     def pause(self):
         self.samples.clear()
         self.speed = None
+        self.heading = self.travel_heading = None
+        self.sliding = False
 
-    def observe(self, position, now):
+    def observe(self, position, now, heading=None):
+        if self.heading is not None and heading is not None and abs(angle_delta(heading, self.heading)) > .25:
+            self.pause()
         if self.samples:
             elapsed = now - self.samples[-1][0]
             step = math.dist(position, self.samples[-1][1])
@@ -177,6 +183,8 @@ class WalkingSpeed:
                 self.pause()
             elif elapsed < .1:
                 return False
+        if not self.samples:
+            self.heading = heading
         self.samples.append((now, position))
         while len(self.samples) > 2 and now - self.samples[1][0] >= 3:
             self.samples.popleft()
@@ -190,12 +198,24 @@ class WalkingSpeed:
         recent_duration = now - recent[0][0]
         recent_speed = (sum(math.dist(a[1], b[1]) for a, b in zip(recent, recent[1:]))
                         / recent_duration if recent_duration > 0 else 0.)
-        if max(.65, self.expected * .75) <= self.speed <= 3:
+        self.sliding = False
+        if heading is not None:
+            start, end = samples[0][1], samples[-1][1]
+            self.travel_heading = heading_to(start, end)
+            # Collision sliding can retain normal speed. Require sustained
+            # disagreement between intended heading and horizontal travel in
+            # both the full window and the most recent second.
+            self.sliding = (distance(start, end) / duration >= .2
+                and recent_duration > 0
+                and distance(recent[0][1], end) / recent_duration >= .2
+                and abs(angle_delta(self.travel_heading, heading)) >= math.pi / 6
+                and abs(angle_delta(heading_to(recent[0][1], end), heading)) >= math.pi / 6)
+        if not self.sliding and max(.65, self.expected * .75) <= self.speed <= 3:
             self.normal.append(self.speed)
             self.expected = sorted(self.normal)[len(self.normal) // 2]
         # A complete stall retains the existing jump/turn recovery. Slow sliding
         # gets only the gentle turn, with another full window before trying again.
-        if (.2 <= self.speed < self.threshold and .2 <= recent_speed < self.threshold
+        if ((self.sliding or (.2 <= self.speed < self.threshold and .2 <= recent_speed < self.threshold))
                 and now - self.last_correction >= 4):
             self.last_correction = now
             self.samples.clear()

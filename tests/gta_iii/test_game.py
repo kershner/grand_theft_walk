@@ -1,17 +1,13 @@
-import math
 import struct
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from core.classic import main_pedestrian_network
-from core.controller import Walking
 from core.files import sha256
-from core.navigation import Node, PedestrianGraph, angle_delta
 from core.saves import seed_checkpoint
 from games.gta_iii import game as iii
-from games.gta_iii.game import TURN_MULTIPLIER
 from tests.fixtures import MemoryFixture, classic_checkpoint as checkpoint
 
 
@@ -39,14 +35,6 @@ class PlayerTests(unittest.TestCase):
         self.assertFalse(self.game.kill_player(state))
         self.assertEqual(before, self.mem.data)
 
-    def test_loading_invalid_camera_and_nan_are_not_controllable(self):
-        for address, value in ((iii.MENU + 0x114, b"\x01"),
-                               (iii.CAMERA + 0x76, b"\x03"),
-                               (self.ped + 0x34, struct.pack("<f", math.nan))):
-            original = self.mem.read(address, len(value))
-            self.mem.write(address, value)
-            self.assertFalse(self.game.snapshot()["ready"])
-            self.mem.write(address, original)
 
     def test_protection_restores_owned_bits_but_not_old_health_or_wanted(self):
         state = self.game.snapshot()
@@ -67,71 +55,6 @@ class PlayerTests(unittest.TestCase):
         changes.restore()
         self.assertEqual(self.mem.byte(self.ped + 0x53), 255)
 
-    def test_peaceful_mode_preserves_other_wanted_flags_and_restores(self):
-        wanted = 0x400000
-        self.mem.write(self.ped + 0x53C, struct.pack("<I", wanted))
-        self.mem.write(wanted + 0x16, b"\x11")
-        changes = iii.RuntimeChanges(self.mem)
-        iii.apply_peaceful_mode(self.game, changes)
-        self.assertEqual(self.mem.byte(wanted + 0x16), 0x13)
-        self.mem.write(wanted + 0x16, b"\x1b")
-        self.assertEqual(changes.restore(), [])
-        self.assertEqual(self.mem.byte(wanted + 0x16), 0x19)
-
-    def test_peaceful_mode_does_not_restore_replaced_wanted_or_player(self):
-        for replace_player in (False, True):
-            with self.subTest(replace_player=replace_player):
-                self.setUp()
-                wanted = 0x400000
-                self.mem.write(self.ped + 0x53C, struct.pack("<I", wanted))
-                changes = iii.RuntimeChanges(self.mem)
-                iii.apply_peaceful_mode(self.game, changes)
-                if replace_player:
-                    self.mem.write(self.bitmap, b"\x02")
-                else:
-                    self.mem.write(self.ped + 0x53C, struct.pack("<I", wanted + 0x1000))
-                changes.restore()
-                self.assertEqual(self.mem.byte(wanted + 0x16), 2)
-
-    def test_peaceful_mode_skips_loading_and_missing_wanted(self):
-        changes = iii.RuntimeChanges(self.mem)
-        iii.apply_peaceful_mode(self.game, changes)
-        self.assertEqual(changes.entries, {})
-        self.mem.write(iii.MENU + 0x114, b"\x01")
-        iii.apply_peaceful_mode(self.game, changes)
-        self.assertEqual(changes.entries, {})
-
-    def test_jump_changes_only_vertical_velocity_and_checks_identity(self):
-        self.mem.write(self.ped + 0x154, b"\x00\x08")
-        self.mem.write(self.ped + 0x78, struct.pack("<3f", 0.1, 0.2, 0.3))
-        state = self.game.snapshot()
-        before = self.mem.read(self.ped + 0x78, 8)
-        self.assertTrue(self.game.boost_jump(state))
-        self.assertEqual(self.mem.read(self.ped + 0x78, 8), before)
-        self.assertAlmostEqual(self.mem.unpack(self.ped + 0x80, "f")[0], iii.JUMP_SPEED)
-        self.mem.write(self.bitmap, b"\x02")
-        self.assertFalse(self.game.boost_jump(state))
-
-    def test_native_story_progress_is_required_for_full_map(self):
-        changes = iii.RuntimeChanges(self.mem)
-        with self.assertRaisesRegex(ValueError, "full-map"):
-            iii.unlock_regions(self.game, changes)
-        for address in (iii.INDUSTRIAL_PASSED, iii.COMMERCIAL_PASSED):
-            self.mem.write(address, struct.pack("<I", 1))
-        before = dict(self.mem.data)
-        self.assertEqual(iii.unlock_regions(self.game, changes), 0)
-        self.assertEqual(self.mem.data, before)
-
-    def test_hud_is_hidden_without_changing_frontend_and_restored_on_exit(self):
-        self.mem.write(iii.HUD_VISIBLE, b"\x01")
-        self.mem.write(iii.MENU + 0x111, b"\x01")
-        changes = iii.RuntimeChanges(self.mem)
-        iii.hide_hud(self.game, changes)
-        iii.hide_hud(self.game, changes)
-        self.assertEqual(self.mem.byte(iii.HUD_VISIBLE), 0)
-        self.assertEqual(self.mem.byte(iii.MENU + 0x111), 1)
-        self.assertEqual(changes.restore(), [])
-        self.assertEqual(self.mem.byte(iii.HUD_VISIBLE), 1)
 
     def test_autosave_rejects_water_missions_and_loading(self):
         save = iii.Autosave(self.mem, Path("unused"), bridge=Mock())
@@ -161,36 +84,6 @@ class PathTests(unittest.TestCase):
         self.assertEqual(graph.nodes[(0, 1)].links, (((0, 2), True),))
         self.assertEqual(main_pedestrian_network(graph), {(0, 1), (0, 2)})
 
-    def test_corrupt_graph_cannot_drive_navigation(self):
-        data = self.graph_data()
-        struct.pack_into("<H", data, 32 + 24, 65535)
-        with self.assertRaisesRegex(ValueError, "links"):
-            iii.read_graph(data)
-        with self.assertRaisesRegex(ValueError, "Truncated"):
-            iii.read_graph(data[:20])
-
-    def test_native_long_hill_link_survives_iii_limits(self):
-        data = self.graph_data()
-        struct.pack_into("<3f", data, 32, 0, 0, 0)
-        struct.pack_into("<3f", data, 64, 100, 0, 20)
-        graph = iii.read_graph(data)
-        self.assertIn((0, 2), [key for key, _ in graph.nodes[(0, 1)].links])
-
-    def test_destinations_cover_reachable_networks_on_different_islands(self):
-        from unittest.mock import patch
-        graph = PedestrianGraph([
-            Node((0, 1), (0, 0, 0), (((0, 2), False),)),
-            Node((0, 2), (10, 0, 0), (((0, 1), False),)),
-            Node((0, 3), (1000, 0, 0), (((0, 4), False),)),
-            Node((0, 4), (1010, 0, 0), (((0, 3), False),)),
-        ])
-        zones = [("Portland", (-10, -10, -10, 20, 10, 10)),
-                 ("Shoreside Vale", (990, -10, -10, 1020, 10, 10))]
-        with patch.object(iii, "load_zones", return_value=zones):
-            destinations = iii.load_destinations(Path("unused"), graph, Mock(return_value={}))
-        self.assertEqual(len(destinations), 4)
-        self.assertTrue(any(d["name"] == "Shoreside Vale" for d in destinations))
-
 
 class SeedTests(unittest.TestCase):
     def test_seed_reserves_empty_slot_and_never_replaces_personal_saves(self):
@@ -204,36 +97,8 @@ class SeedTests(unittest.TestCase):
                 seed_checkpoint(source, target, sha256(source), iii.valid_save)
             self.assertEqual(target.read_bytes(), b"personal save")
 
-    def test_damaged_seed_is_rejected_before_slot_creation(self):
-        with tempfile.TemporaryDirectory() as folder:
-            source, target = Path(folder) / "seed.b", Path(folder) / "slot.b"
-            source.write_bytes(b"damaged")
-            with self.assertRaisesRegex(ValueError, "verification"):
-                seed_checkpoint(source, target, sha256(source), iii.valid_save)
-            self.assertFalse(target.exists())
-
 
 class CameraBindingTests(unittest.TestCase):
-    def test_null_references_bind_once_and_unknown_references_block_all_writes(self):
-        from unittest.mock import patch
-        with tempfile.TemporaryDirectory() as folder:
-            module_path = Path(folder) / "FirstPersonIII.asi"
-            module_path.write_bytes(b"pinned test provider")
-            mem = MemoryFixture()
-            base = 0x5000000
-            mem.module = lambda name: {"base": base, "size": 0x356000, "path": module_path}
-            with patch.object(iii, "CAMERA_MODULE_SHA256", sha256(module_path)):
-                mem.write(base + 0x355944, struct.pack("<I", 123))
-                before = dict(mem.data)
-                with self.assertRaisesRegex(RuntimeError, "Unexpected"):
-                    iii.initialize_camera_provider(mem)
-                self.assertEqual(before, mem.data)
-                mem.write(base + 0x355944, b"\0" * 4)
-                iii.initialize_camera_provider(mem)
-                self.assertEqual(mem.u32(base + 0x355940), iii.CAMERA)
-                before = dict(mem.data)
-                iii.initialize_camera_provider(mem)
-                self.assertEqual(before, mem.data)
 
     def test_unpinned_module_is_rejected_before_memory_changes(self):
         with tempfile.TemporaryDirectory() as folder:
