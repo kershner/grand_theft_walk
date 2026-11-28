@@ -7,12 +7,14 @@ and plans over collision-tested connections; unknown space is never a clear ray.
 import heapq
 import logging
 import math
+import sqlite3
 import struct
-from collections import OrderedDict
+import time
+from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 
 from core.files import read_json, sha256
-from core.navigation import angle_delta, closest_point_on_segment, heading_to
+from core.navigation import WalkingSpeed, angle_delta, closest_point_on_segment, heading_to
 from core.winmemory import k32, module_export
 
 
@@ -20,6 +22,7 @@ logger = logging.getLogger(__name__)
 HEADER = struct.Struct('<7I')
 RAY = struct.Struct('<6fII6fI')
 MAX_RAYS = 64
+MAX_RAY_SPAN = 16.0  # Each native query rejects larger coordinate spans.
 STEP = 2.0
 RADIUS = 9  # 36 by 36 metres; both map size and search work are bounded.
 
@@ -73,14 +76,25 @@ class NativeTerrain:
         return self.address is not None
 
     def ray(self, start, end, flags, now):
-        key = (*tuple(round(v, 2) for v in start), *tuple(round(v, 2) for v in end), flags)
-        entry = self.cache.get(key)
-        if entry is not None and entry[0] > now:
-            self.cache.move_to_end(key)
-            return entry[1]
-        if len(self.pending) < MAX_RAYS:
-            self.pending[key] = (start, end, flags)
-        return None
+        # A long ground probe is a sequence of native-sized queries, stopping
+        # at the first surface. Never turn an oversized/rejected ray into a
+        # claim that an open street has no ground, or see through a bridge.
+        segments = max(1, math.ceil(max(abs(b - a) for a, b in zip(start, end)) / MAX_RAY_SPAN))
+        a = start
+        for index in range(1, segments + 1):
+            b = tuple(x + (y - x) * index / segments for x, y in zip(start, end))
+            key = (*tuple(round(v, 2) for v in a), *tuple(round(v, 2) for v in b), flags)
+            entry = self.cache.get(key)
+            if entry is not None and entry[0] > now:
+                self.cache.move_to_end(key)
+                if entry[1] is not False:
+                    return entry[1]
+            else:
+                if len(self.pending) < MAX_RAYS:
+                    self.pending[key] = (a, b, flags)
+                return None
+            a = b
+        return False
 
     def pump(self, now):
         if not self.enabled:
@@ -136,8 +150,9 @@ class NativeTerrain:
 class TerrainNavigator:
     """Direct surface routes, with bounded A* only when a corridor is blocked."""
 
-    def __init__(self, sensor, *, can_swim=False):
+    def __init__(self, sensor, *, can_swim=False, water=None):
         self.sensor, self.can_swim = sensor, can_swim
+        self.water = water
         self.in_water = False
         self.reset()
 
@@ -177,41 +192,56 @@ class TerrainNavigator:
 
     def ground(self, x, y, reference, now, samples=None):
         reference = round(reference * 2) / 2
-        hit = self.sample_ray((x, y, reference + 1.25), (x, y, reference - 2.0), 2, now, samples)
+        level = self.water.level(x, y) if self.water is not None else None
+        bottom = (min(reference - 2, level - 1) if level is not None and not self.can_swim
+                  else reference - 256.)
+        # Falling onto dry ground is allowed, including from rooftops. A
+        # shallow probe mistakes the street below a ledge for missing support.
+        # Non-swimmers only need to look just below known water: deeper ground
+        # cannot make that drop usable, and searching it delays every detour.
+        hit = self.sample_ray((x, y, reference + 1.25), (x, y, bottom), 2, now, samples)
         if hit is None or hit is False:
             return hit
         point, normal, wet = hit
+        wet = wet or (level is not None and level > point[2] + .15)
         if (wet and not self.can_swim) or (not wet and normal[2] < .82):
             return False
         return point
 
-    def corridor(self, start, end, now, *, dynamic=False, samples=None):
+    def corridor(self, start, end, now, *, dynamic=False, samples=None, radius=.35):
         if len(self.dynamic_blocks) > 512:
             self.dynamic_blocks = {key: expiry for key, expiry in self.dynamic_blocks.items() if expiry > now}
-        edge = tuple(sorted(tuple(round(v, 1) for v in point) for point in (start, end)))
+        edge = (tuple(sorted(tuple(round(v, 1) for v in point) for point in (start, end))), radius)
         if self.dynamic_blocks.get(edge, 0) > now:
             return False
         length = math.dist(start[:2], end[:2])
         if length < .01:
             return True
-        if abs(end[2] - start[2]) > max(.45, length * .65):
+        if end[2] - start[2] > max(.45, length * .65):
             return False
+        dropping = end[2] < start[2] - .6
         pending = False
-        # Test support midway as well as at endpoints: a clear ray across a hole
-        # does not make that hole walkable. Stay near this surface, not a roof.
+        # Require known dry support. Descending routes may step off an edge;
+        # level routes still need continuous support across holes.
         steps = max(2, math.ceil(length))
         for index in range(1, steps):
             middle = tuple(a + (b - a) * index / steps for a, b in zip(start, end))
+            if dropping:
+                middle = (middle[0], middle[1], start[2])
             support = self.ground(*middle, now, samples=samples)
             if support is None:
                 pending = True
-            elif support is False or abs(support[2] - middle[2]) > .6:
+            elif support is False or support[2] - middle[2] > .6 or (
+                    not dropping and middle[2] - support[2] > .6):
                 return False
         dx, dy = (end[0] - start[0]) / length, (end[1] - start[1]) / length
-        for side in (-.35, 0, .35):
+        for side in (-radius, 0, radius):
             for height in (.45, 1.05, 1.75):
                 a = (start[0] - dy * side, start[1] + dx * side, start[2] + height)
-                b = (end[0] - dy * side, end[1] + dx * side, end[2] + height)
+                # Walk horizontally off the ledge before gravity takes over.
+                # A diagonal ray into the building's side would reject a fall.
+                b = (end[0] - dy * side, end[1] + dx * side,
+                     (start[2] if dropping else end[2]) + height)
                 hit = self.sample_ray(a, b, int(dynamic), now, samples)
                 if hit is None:
                     pending = True
@@ -441,15 +471,438 @@ class TerrainNavigator:
                 'route': self.path, 'water_checks': self.sensor.mem.profile.id != 'gta_iii'}
 
 
-class WaterAvoidance:
-    """A few shoreline probes, independent of route finding or ground normals."""
+class ExplorationPilot:
+    """Walk, recover from stalls, and abandon circling or confined journeys.
+
+    Terrain replies never gate ordinary walking. They only identify water and
+    help restore the original heading after a successful obstacle detour.
+    """
+
+    def __init__(self, terrain, *, history=None):
+        self.terrain = terrain
+        self.history = history
+        self.history_session = None
+        self.history_retry_at = 0.
+        self.reset()
+
+    def reset(self):
+        attached = bool(self.history and self.history_session)
+        if attached:
+            try:
+                self.save_history(force=True)
+                self.history.new_segment('navigation mode reset')
+            except (OSError, ValueError, sqlite3.Error) as error:
+                logger.warning('Could not save navigation boundary: %s', error)
+        self.course = self.forward_heading = None
+        self.progress_origin = None
+        self.progress_at = 0.
+        self.distance_since_recovery = 0.
+        self.attempts = self.turns = self.stalls = 0
+        self.request_jump = False
+        self.blocked_forward_position = None
+        self.restore_probe = self.water_probe = None
+        self.restore_samples = {}
+        self.water_check_at = 0.
+        self.last_water_turn = float('-inf')
+        self.water_turn = False
+        self.walking_speed = WalkingSpeed()
+        self.slow_turns = 0
+        self.journey = deque(maxlen=721)
+        self.abandoned_courses = deque(maxlen=24)
+        self.journey_time = self.journey_distance = 0.
+        self.journey_observed_at = None
+        self.route_history = deque()
+        self.route_cells = defaultdict(dict)
+        self.repeat_match = None
+        self.repeat_started_distance = self.repeated_distance = 0.
+        self.last_route_change_time = self.last_route_change_distance = float('-inf')
+        self.route_changes = 0
+        self.route_change_reason = None
+        self.status = 'walking: holding clear course'
+        if attached:
+            try:
+                self.save_history(force=True)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                logger.warning('Could not save navigation reset: %s', error)
+
+    def pause(self, now):
+        self.progress_origin = None
+        self.progress_at = now
+        self.journey_observed_at = None
+        self.walking_speed.pause()
+
+    def clear_route_history(self, reason='discontinuous movement'):
+        self.route_history.clear()
+        self.route_cells.clear()
+        self.repeat_match = None
+        self.repeated_distance = 0.
+        if self.history and self.history_session:
+            self.history.new_segment(reason)
+
+    def sync_history(self, state):
+        """Resume only the same live player; save metadata with each batch."""
+        if not self.history or not state.get('pid') or not state.get('identity'):
+            return
+        if time.monotonic() < self.history_retry_at:
+            return
+        session = f"{state['pid']}:{state['identity']}"
+        try:
+            if session != self.history_session:
+                if self.history_session:
+                    self.save_history(force=True)
+                    self.clear_route_history('player identity changed')
+                    self.journey.clear()
+                    self.journey_observed_at = None
+                    self.journey_time = self.journey_distance = 0.
+                metadata, rows = self.history.start(session)
+                self.history_session = session
+                current = tuple(state['position'][axis] for axis in ('x', 'y', 'z'))
+                if rows and math.dist(current, rows[-1][1]) > 20:
+                    metadata, rows = {}, []
+                    self.history.new_segment('position changed during controller handoff')
+                for key in ('journey_time', 'journey_distance', 'forward_heading', 'course',
+                            'route_changes', 'last_route_change_time', 'last_route_change_distance',
+                            'blocked_forward_position', 'route_change_reason', 'water_turn'):
+                    if key in metadata:
+                        setattr(self, key, metadata[key])
+                self.abandoned_courses = deque(metadata.get('abandoned_courses', ()), maxlen=24)
+                for row in rows:
+                    self.route_history.append(row)
+                    self.route_cells[self.route_cell(row[1])][row[2]] = row
+                self.history.event('controller_attached', {'resumed_points': len(rows),
+                    'algorithm': 'route_overlap_v2', 'history_seconds': 3600,
+                    'overlap_distance': 80, 'minimum_separation': 120,
+                    'minimum_age': 90, 'position_tolerance': 4, 'height_tolerance': 2.5})
+            self.save_history()
+        except (OSError, ValueError, sqlite3.Error) as error:
+            self.history_retry_at = time.monotonic() + 5
+            logger.warning('Navigation history unavailable: %s', error)
+
+    def save_history(self, *, force=False):
+        if not self.history or not self.history_session:
+            return
+        metadata = {key: getattr(self, key) for key in (
+            'journey_time', 'journey_distance', 'forward_heading', 'course', 'route_changes',
+            'blocked_forward_position', 'route_change_reason', 'water_turn')}
+        for key in ('last_route_change_time', 'last_route_change_distance'):
+            if math.isfinite(getattr(self, key)):
+                metadata[key] = getattr(self, key)
+        metadata['abandoned_courses'] = list(self.abandoned_courses)
+        self.history.flush(metadata, force=force)
+
+    @staticmethod
+    def route_cell(position):
+        return (math.floor(position[0] / 6), math.floor(position[1] / 6),
+                math.floor(position[2] / 3))
+
+    def repeated_route(self, position):
+        """Require 80m of ordered, same-direction overlap with an older route.
+
+        Keep up to an hour/12,000 distance-spaced samples. A crossing, opposing
+        lane, different elevation or a single return cannot confirm a loop.
+        """
+        history = self.route_history
+        while history and (self.journey_time - history[0][0] > 3600 or len(history) >= 12000):
+            row = history.popleft()
+            bucket = self.route_cells[self.route_cell(row[1])]
+            del bucket[row[2]]
+            if not bucket:
+                del self.route_cells[self.route_cell(row[1])]
+        if not history:
+            history.append((self.journey_time, position, self.journey_distance, None))
+            self.route_cells[self.route_cell(position)][self.journey_distance] = history[-1]
+            if self.history and self.history_session:
+                self.record_sample(history[-1])
+            return False
+        previous = history[-1]
+        step = math.dist(position[:2], previous[1][:2])
+        if step < 2:
+            return False
+        direction = ((position[0] - previous[1][0]) / step,
+                     (position[1] - previous[1][1]) / step)
+        cx, cy, cz = self.route_cell(position)
+        matches = []
+        for x in range(cx - 1, cx + 2):
+            for y in range(cy - 1, cy + 2):
+                for z in range(cz - 1, cz + 2):
+                    for row in self.route_cells.get((x, y, z), {}).values():
+                        when, point, walked, bearing = row
+                        if (self.journey_time - when < 90 or self.journey_distance - walked < 120
+                                or bearing is None or abs(position[2] - point[2]) > 2.5
+                                or math.dist(position[:2], point[:2]) > 4
+                                or sum(a * b for a, b in zip(direction, bearing)) < .8):
+                            continue
+                        if self.repeat_match is not None:
+                            old, current = self.repeat_match
+                            advance = walked - old
+                            if advance < 0 or abs(advance - (self.journey_distance - current)) > 8:
+                                continue
+                        matches.append(row)
+        if matches:
+            match = min(matches, key=lambda row: math.dist(position[:2], row[1][:2]))
+            if self.repeat_match is None:
+                self.repeat_started_distance = self.journey_distance
+                self.repeated_distance = 0.
+            else:
+                old, current = self.repeat_match
+                self.repeated_distance += min(match[2] - old, self.journey_distance - current)
+            self.repeat_match = (match[2], self.journey_distance)
+        elif self.repeat_match and self.journey_distance - self.repeat_match[1] > 12:
+            self.repeat_match = None
+            self.repeated_distance = 0.
+        row = (self.journey_time, position, self.journey_distance, direction)
+        history.append(row)
+        self.route_cells[self.route_cell(position)][self.journey_distance] = row
+        if self.history and self.history_session:
+            self.record_sample(row)
+        span = self.journey_distance - self.repeat_started_distance
+        return (self.repeated_distance >= 80 and self.repeated_distance >= span * .8
+                and self.journey_time - self.last_route_change_time >= 60
+                and self.journey_distance - self.last_route_change_distance >= 120)
+
+    def record_sample(self, row):
+        self.history.sample(row, heading=getattr(self, 'observed_facing', None), course=self.course,
+                            forward_heading=self.forward_heading, flags=getattr(self, 'motion_flags', 0))
+
+    def replan_if_looping(self, position, facing, now):
+        """Detect revisited ground and confinement using active walking time."""
+        elapsed = 0 if self.journey_observed_at is None else now - self.journey_observed_at
+        self.journey_observed_at = now
+        previous = self.journey[-1] if self.journey else None
+        step = math.dist(position, previous[1]) if previous else 0.
+        if elapsed < 0 or elapsed > 2 or step > 20:
+            self.journey.clear()  # Pauses/teleports are not walked connections.
+            self.clear_route_history()
+            self.journey_distance = 0.
+            previous = None
+        else:
+            self.journey_time += elapsed
+        if previous and self.journey_time - previous[0] < .5:
+            return False
+        self.journey_distance += step if previous else 0.
+        self.journey.append((self.journey_time, position, self.journey_distance))
+        while self.journey and self.journey_time - self.journey[0][0] > 180:
+            self.journey.popleft()
+        loop = self.repeated_route(position)
+        recent = [row for row in self.journey if self.journey_time - row[0] <= 60]
+        confined = (self.journey_time - recent[0][0] >= 60
+                    and all(math.dist(position[:2], point[:2]) < 12
+                            for _, point, _ in recent))
+        if not loop and not confined:
+            return False
+        self.abandoned_courses.append((position, self.forward_heading, self.journey_time))
+        self.abandoned_courses = deque(
+            (item for item in self.abandoned_courses if self.journey_time - item[2] < 1800),
+            maxlen=24)
+
+        def score(bearing):
+            # Prefer a gentle change that leads away from the trail and from
+            # headings already abandoned nearby. No pending ray gates walking.
+            points = [(position[0] - math.sin(bearing) * length,
+                       position[1] + math.cos(bearing) * length) for length in (4, 8, 16)]
+            retracing = sum(max(0., 6 - math.dist(probe, point[:2]))
+                            for probe in points for _, point, _, _ in self.route_history
+                            if abs(position[2] - point[2]) <= 2.5)
+            failed = sum(100 * max(0., 1 - abs(angle_delta(bearing, heading)) / (math.pi / 3))
+                         for origin, heading, _ in self.abandoned_courses
+                         if math.dist(origin[:2], position[:2]) < 30)
+            return retracing + failed + abs(angle_delta(bearing, facing))
+
+        candidates = [self.forward_heading + step * math.pi / 6 for step in range(1, 12)]
+        ranked = [(score(bearing), bearing) for bearing in candidates]
+        self.course = self.forward_heading = min(ranked)[1]
+        self.route_changes += 1
+        self.turns += 1
+        self.route_change_reason = 'repeated route' if loop else 'confined for 60 seconds'
+        if self.history and self.history_session:
+            self.history.event('route_abandoned', {
+                'reason': self.route_change_reason, 'position': position,
+                'old_heading': self.abandoned_courses[-1][1], 'new_heading': self.forward_heading,
+                'facing': facing, 'candidates': ranked, 'matched_route': self.repeat_match,
+                'repeated_distance': self.repeated_distance,
+                'match_span': self.journey_distance - self.repeat_started_distance if loop else 0,
+                'history_points': len(self.route_history), 'active_time': self.journey_time,
+                'walked': self.journey_distance})
+        self.last_route_change_time = self.journey_time
+        self.last_route_change_distance = self.journey_distance
+        self.repeat_match = None
+        self.repeated_distance = 0.
+        self.journey.clear()
+        self.journey.append((self.journey_time, position, self.journey_distance))
+        self.blocked_forward_position = self.restore_probe = self.water_probe = None
+        self.restore_samples = {}
+        self.attempts = 0
+        self.distance_since_recovery = 0.
+        self.progress_origin, self.progress_at = position, now
+        return True
+
+    def water_ahead(self, position, facing, now):
+        water = self.terrain.water
+        if water is None or self.terrain.can_swim or not self.terrain.enabled:
+            return False
+        if self.water_probe is None:
+            if now < self.water_check_at:
+                return None
+            self.water_probe = (position, facing)
+        origin, bearing = self.water_probe
+        x, y = origin[0] - math.sin(bearing) * 4, origin[1] + math.cos(bearing) * 4
+        level = water.level(x, y)
+        hit = (self.terrain.sensor.ray((x, y, origin[2] + 1),
+               (x, y, min(origin[2] - 2, level - 1)), 2, now) if level is not None else True)
+        if hit is None:
+            return None  # Unknown samples only hold walking after a confirmed hazard.
+        self.water_probe = None
+        self.water_check_at = now + .35
+        return level is not None and (hit is False or hit[2] or hit[0][2] <= level + .15)
+
+    def can_resume_forward(self, position, now):
+        if self.blocked_forward_position is not None:
+            dx = self.blocked_forward_position[0] - position[0]
+            dy = self.blocked_forward_position[1] - position[1]
+            ahead = -dx * math.sin(self.forward_heading) + dy * math.cos(self.forward_heading)
+            beside = abs(dx * math.cos(self.forward_heading) + dy * math.sin(self.forward_heading))
+            if ahead >= 0 and beside < 8:
+                return False  # Do not undo a detour by walking back into the wall just hit.
+        if not self.terrain.enabled:
+            return False
+        if self.restore_probe is None:
+            self.restore_probe = position
+            self.restore_samples = {}
+        origin = self.restore_probe
+        ground = self.terrain.ground(origin[0], origin[1], origin[2], now, samples=self.restore_samples)
+        clear = ground
+        if ground is not None and ground is not False:
+            end = self.terrain.ground(origin[0] - math.sin(self.forward_heading) * 8,
+                origin[1] + math.cos(self.forward_heading) * 8, ground[2], now,
+                samples=self.restore_samples)
+            clear = end if end is None or end is False else self.terrain.corridor(
+                ground, end, now, dynamic=True, samples=self.restore_samples)
+        if clear is not None:
+            self.restore_probe = None
+            self.restore_samples = {}
+        return clear is True
+
+    def tick(self, state, now, turn=None, *, can_jump=False):
+        self.sync_history(state)
+        position = tuple(state['position'][axis] for axis in ('x', 'y', 'z'))
+        facing = state.get('camera_heading')
+        facing = state['heading'] if facing is None else facing
+        self.observed_facing = facing
+        self.motion_flags = (int(bool(state.get('in_water'))) | int(bool(state.get('standing', True))) << 1
+                             | int(bool(state.get('in_air'))) << 2)
+        if self.course is None:
+            self.course = facing
+            if self.forward_heading is None:
+                self.forward_heading = facing
+        if turn is not None:
+            self.course = facing + {'left': math.pi / 2, 'right': -math.pi / 2, 'forward': 0}[turn]
+            self.forward_heading = self.course
+            self.attempts = 0
+            self.restore_probe = None
+            self.journey.clear()
+            self.clear_route_history('manual direction request')
+            self.journey_observed_at = None
+        self.request_jump = False
+        self.terrain.sensor.pump(now)
+        airborne = state.get('in_air') or not state.get('standing', True)
+        if airborne:
+            self.pause(now)
+            return self.course, True, 'continuing through jump or fall'
+        replanned = self.replan_if_looping(position, facing, now)
+        measuring = (not self.water_turn and not state.get('in_water') and turn is None
+                     and not replanned and abs(angle_delta(self.course, facing)) <= .25)
+        if not measuring:
+            self.walking_speed.pause()
+        slow = self.walking_speed.observe(position, now) if measuring else False
+        moved = 0 if self.progress_origin is None else math.dist(position[:2], self.progress_origin[:2])
+        if self.progress_origin is None or moved >= .65:
+            self.distance_since_recovery += moved
+            self.progress_origin, self.progress_at = position, now
+            if self.distance_since_recovery >= 8:
+                self.attempts = 0
+        if slow or (moved < .65 and now - self.progress_at >= 3):
+            self.stalls += int(not slow)
+            self.slow_turns += int(slow)
+            self.attempts += int(not slow)
+            self.progress_origin, self.progress_at = position, now
+            self.distance_since_recovery = 0.
+            self.restore_probe = None
+            if abs(angle_delta(self.course, self.forward_heading)) < .35:
+                self.blocked_forward_position = position
+            if not slow and can_jump and self.attempts % 2:
+                if self.history and self.history_session:
+                    self.history.event('stall_recovery', {'position': position, 'action': 'jump',
+                        'attempt': self.attempts, 'course': self.course, 'forward_heading': self.forward_heading})
+                self.request_jump = True
+                self.walking_speed.pause()
+                self.status = 'wall recovery: trying a jump'
+                return self.course, True, self.status
+            self.course = facing - math.pi / 6
+            if self.history and self.history_session:
+                self.history.event('slow_movement' if slow else 'stall_recovery', {
+                    'position': position, 'action': 'turn', 'attempt': self.attempts,
+                    'course': self.course, 'forward_heading': self.forward_heading,
+                    'speed': self.walking_speed.speed, 'normal_speed': self.walking_speed.expected,
+                    'threshold': self.walking_speed.threshold})
+            self.walking_speed.pause()
+            self.turns += 1
+        deviation = angle_delta(self.course, self.forward_heading)
+        if abs(deviation) > math.pi / 2 + .05 and self.distance_since_recovery >= 6:
+            self.course = self.forward_heading + math.copysign(math.pi / 2, deviation)
+            self.distance_since_recovery = 0.
+            self.turns += 1
+        water_aligned = abs(angle_delta(self.course, facing)) <= .2
+        water = (self.water_ahead(position, facing, now)
+                 if not self.water_turn or water_aligned else None)
+        if water and now - self.last_water_turn >= 2:
+            self.course = facing + math.pi / 2
+            self.water_turn = True
+            self.water_probe = None
+            self.turns += 1
+            self.last_water_turn = now
+            self.pause(now)
+            if self.history and self.history_session:
+                self.history.event('water_avoidance', {'position': position, 'course': self.course})
+        detouring = abs(angle_delta(self.course, self.forward_heading)) > .05
+        if (not self.water_turn and detouring and abs(angle_delta(self.course, self.forward_heading)) <= math.pi / 2 + .05
+                and self.distance_since_recovery >= 3 and self.can_resume_forward(position, now)):
+            self.course = self.forward_heading
+            self.turns += 1
+        if self.water_turn and water_aligned and water is False:
+            self.water_turn = False
+        moving = not self.water_turn
+        if not moving:
+            self.pause(now)
+        self.status = 'turning away from water' if not moving else 'walking: holding clear course'
+        if replanned:
+            self.status = 'exploring: abandoned looping heading; following a new course'
+        elif slow and moving:
+            self.status = 'wall recovery: slow movement; adjusting course'
+        self.terrain.sensor.pump(now)
+        return self.course, moving, self.status
+
+    def report(self):
+        return {'policy': 'movement_first', 'status': self.status, 'course': self.course,
+                'forward_heading': self.forward_heading,
+                'blocked_forward_position': self.blocked_forward_position,
+                'detouring': self.course is not None and self.forward_heading is not None
+                              and abs(angle_delta(self.course, self.forward_heading)) > .05,
+                'turns': self.turns, 'physical_stalls': self.stalls,
+                'route_changes': self.route_changes, 'route_change_reason': self.route_change_reason,
+                'repeated_route_distance': self.repeated_distance,
+                'route_history_points': len(self.route_history),
+                'water_turn': self.water_turn,
+                'walking_speed': self.walking_speed.speed, 'normal_speed': self.walking_speed.expected,
+                'slow_turns': self.slow_turns,
+                'jump_recovery': self.request_jump, 'corridor': [], 'checking_direction': None}
+
+
+class WaterMap:
+    """Water surface facts, including III's lack of native water-hit flags."""
 
     def __init__(self, sensor):
         self.sensor = sensor
         self.areas = []
-        self.probe = None
-        self.turn_target = None
-        self.escape_scan = None
         try:
             path = Path(sensor.mem.exe).parent / 'data/water.dat'
             for line in path.read_text(encoding='ascii').splitlines():
@@ -487,89 +940,3 @@ class WaterAvoidance:
             if inside:
                 levels.append(z)
         return max(levels) if levels else None
-
-    def danger(self, position, heading, now):
-        if (self.probe is None or math.dist(position, self.probe[0]) > .75
-                or abs(angle_delta(heading, self.probe[1])) > .25):
-            self.probe = (position, heading)
-        origin, bearing = self.probe
-        pending = False
-        for length in (2., 4., 6., 8., 10.):
-            for side in (-.4, 0., .4):
-                x = origin[0] - math.sin(bearing) * length + math.cos(bearing) * side
-                y = origin[1] + math.cos(bearing) * length + math.sin(bearing) * side
-                level = self.level(x, y)
-                if level is None:
-                    continue
-                # The map extends under dry ground and bridges. Require actual
-                # support above the surface, including beside the centre line.
-                if not self.sensor.enabled:
-                    pending = True
-                    continue
-                hit = self.sensor.ray((x, y, origin[2] + 1), (x, y, origin[2] - 14), 2, now)
-                if hit is None:
-                    pending = True
-                elif hit is False or hit[2] or hit[0][2] <= level + .35:
-                    return True
-        return None if pending else False
-
-    def tick(self, walk, state, now):
-        """Check ahead without pausing; turn in place only for confirmed danger."""
-        if (not self.areas or state.get('interior', 0) or state.get('in_water')
-                or state.get('in_air') or not state.get('standing', True)):
-            return None
-        self.sensor.pump(now)
-        position = tuple(state['position'][axis] for axis in ('x', 'y', 'z'))
-        facing = state.get('camera_heading')
-        facing = state['heading'] if facing is None else facing
-        if self.turn_target is not None:
-            error = angle_delta(self.turn_target, facing)
-            if abs(error) > .2:
-                walk.suspend_progress(state['position'], now)
-                walk.keys.set(walk.walk_modifier)
-                walk.keys.turn(walk.smooth_turn.step(-error * 140 * walk.turn_multiplier, now))
-                return 'exploring: turning away from water'
-            self.turn_target = None
-            self.probe = None
-            walk.smooth_turn.reset()
-        danger = self.danger(position, facing, now)
-        self.sensor.pump(now)
-        if danger is not True and self.escape_scan is None:
-            return None
-        walk.suspend_progress(state['position'], now)
-        walk.keys.set(walk.walk_modifier)
-        if self.escape_scan is None or math.dist(position, self.escape_scan[0]) > .75:
-            self.escape_scan = (position, facing)
-        origin, bearing = self.escape_scan
-        # Novel ground can also be water. Check escape corridors before
-        # committing to a turn, including the way back on narrow causeways.
-        headings = tuple(bearing + offset * math.pi / 8
-                         for offset in (4, -4, 8, 2, -2, 6, -6, 1, -1, 3, -3, 5, -5, 7, -7))
-        safe = [heading for heading in headings
-                if self.danger(origin, heading, now) is False]
-        self.sensor.pump(now)
-        if not safe:
-            walk.smooth_turn.reset()
-            return 'exploring: checking safe ground away from water'
-        self.escape_scan = None
-        walk.navigator.observe(position, now)
-        walk.navigator.avoid_target(now, retreat=False)
-        walk.navigator.failed_approaches.append((position, facing, now + 120))
-        walk.navigator.commit_fresh_course(position, safe, now)
-        # Keep the checked short corridor through the first walking attempt;
-        # terrain replanning must not immediately steer back toward the water.
-        walk.recovery_target = walk.navigator.local_target
-        walk.recovery_best_remaining = math.dist(position, walk.recovery_target)
-        walk.recovery_progress_at = now
-        walk.aligning = False
-        walk.recovery_jump_setup = walk.recovery_jump_request = None
-        walk.recovery_jump_started = walk.recovery_jump_id = None
-        walk.recovery_jump_failed = False
-        walk.jump_takeoff_until = walk.jump_grace_until = 0.
-        walk.free_walk_until = 0
-        target = walk.navigator.local_target
-        self.turn_target = heading_to(position, target) if target is not None else facing + math.pi
-        if walk.terrain:
-            walk.terrain.reset()
-        walk.keys.set(walk.walk_modifier)
-        return 'exploring: choosing less-used ground away from water'

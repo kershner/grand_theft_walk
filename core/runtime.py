@@ -170,7 +170,7 @@ class WalkerControl:
             settings = read_state(path)
             if settings.get("quit"):
                 raise RuntimeError("The walker controller is stopping; please wait.")
-            if name == "back" and settings.get("mode") != "free":
+            if name == "back" and settings.get("mode") == "mission":
                 raise NavigationModeError(
                     f"Back is unavailable in {settings.get('mode')} mode. Use !mode free for manual movement."
                 )

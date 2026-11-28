@@ -226,3 +226,80 @@ class ExplorationStore:
             counters[name].pending.difference_update(keys)
         recent_ground.pending.clear()
         recent_ground.cleared = False
+
+
+class NavigationHistory:
+    """Durable travel and decisions; only the active working set is bounded."""
+
+    def __init__(self, path, *, database=None):
+        self.scope = state_key(path)
+        self.database = Path(database) if database is not None else DATABASE
+        self.session = self.segment = None
+        self.samples, self.events = [], []
+        self.flushed_at = 0.
+        with closing(self.connect()) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS navigation_samples ('
+                       'id INTEGER PRIMARY KEY,scope TEXT,session TEXT,segment TEXT,recorded REAL,'
+                       'active REAL,walked REAL,x REAL,y REAL,z REAL,dx REAL,dy REAL,'
+                       'heading REAL,course REAL,forward_heading REAL,flags INTEGER)')
+            db.execute('CREATE INDEX IF NOT EXISTS navigation_samples_route '
+                       'ON navigation_samples(scope,session,segment,id)')
+            db.execute('CREATE TABLE IF NOT EXISTS navigation_events ('
+                       'id INTEGER PRIMARY KEY,scope TEXT,session TEXT,recorded REAL,kind TEXT,details TEXT)')
+            db.execute('CREATE INDEX IF NOT EXISTS navigation_events_scope '
+                       'ON navigation_events(scope,recorded)')
+            db.execute('CREATE TABLE IF NOT EXISTS navigation_state ('
+                       'scope TEXT PRIMARY KEY,session TEXT,segment TEXT,updated REAL,metadata TEXT)')
+
+    def connect(self):
+        return sqlite3.connect(self.database, timeout=.1)
+
+    def start(self, session, wall=None):
+        wall = time.time() if wall is None else wall
+        self.session, self.segment = session, uuid.uuid4().hex
+        with closing(self.connect()) as db:
+            row = db.execute('SELECT session,segment,updated,metadata FROM navigation_state WHERE scope=?',
+                             (self.scope,)).fetchone()
+            if not row or row[0] != session or not 0 <= wall - row[2] <= 60:
+                return {}, []
+            self.segment = row[1]
+            metadata = json.loads(row[3])
+            samples = db.execute('SELECT active,x,y,z,walked,dx,dy FROM ('
+                                 'SELECT * FROM navigation_samples WHERE scope=? AND session=? AND segment=? '
+                                 'AND active>=? ORDER BY id DESC LIMIT 12000) ORDER BY id',
+                                 (self.scope, session, self.segment,
+                                  metadata.get('journey_time', 0) - 3600)).fetchall()
+        return metadata, [(t, (x, y, z), d, (dx, dy) if dx is not None else None)
+                          for t, x, y, z, d, dx, dy in samples]
+
+    def new_segment(self, reason):
+        self.segment = uuid.uuid4().hex
+        self.event('history_boundary', {'reason': reason})
+
+    def sample(self, row, *, heading=None, course=None, forward_heading=None, flags=0):
+        active, point, walked, direction = row
+        self.samples.append((self.scope, self.session, self.segment, time.time(),
+                             active, walked, *point, *(direction or (None, None)),
+                             heading, course, forward_heading, flags))
+
+    def event(self, kind, details):
+        self.events.append((self.scope, self.session, time.time(), kind,
+                            json.dumps(details, allow_nan=False)))
+
+    def flush(self, metadata, *, force=False, wall=None):
+        wall = time.time() if wall is None else wall
+        if not self.session or (not force and wall - self.flushed_at < 5):
+            return
+        with closing(self.connect()) as db, db:
+            db.executemany('INSERT INTO navigation_samples '
+                           '(scope,session,segment,recorded,active,walked,x,y,z,dx,dy,'
+                           'heading,course,forward_heading,flags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', self.samples)
+            db.executemany('INSERT INTO navigation_events(scope,session,recorded,kind,details) '
+                           'VALUES (?,?,?,?,?)', self.events)
+            db.execute('INSERT INTO navigation_state VALUES (?,?,?,?,?) ON CONFLICT(scope) DO UPDATE SET '
+                       'session=excluded.session,segment=excluded.segment,updated=excluded.updated,'
+                       'metadata=excluded.metadata',
+                       (self.scope, self.session, self.segment, wall, json.dumps(metadata, allow_nan=False)))
+        self.samples.clear()
+        self.events.clear()
+        self.flushed_at = wall

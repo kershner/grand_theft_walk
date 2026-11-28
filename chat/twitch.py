@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import requests
 from twitchio.ext import commands
 
-from chat.bot import ChatBot, location_text, read_schedule, schedule_countdown
+from chat.bot import ChatBot, location_text, read_schedule
 from chat.oauth import OAuthTokens
 from core.config import load_parameters, twitch_settings
 from core.files import StateStore, write_state
@@ -86,9 +86,6 @@ class StreamMetadata:
             title = location_text(state)
             if not title:
                 return False
-            countdown = schedule_countdown(schedule)
-            suffix = f" • {countdown}" if countdown else ""
-            title = title[:140 - len(suffix)].rstrip() + suffix
         title = title[:140]
         now = time.monotonic() if now is None else now
         if title == self.last_title and now < self.next_refresh:

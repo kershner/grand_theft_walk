@@ -206,6 +206,24 @@ class ManagedGames:
         self.active = None
 
 
+def poll_live_game(control, now, unavailable_since=None):
+    """A short controller handoff does not interrupt the broadcast's clock."""
+    try:
+        state = control.snapshot()
+        if chat_ready(state):
+            if unavailable_since is not None:
+                logger.info('Controller reconnected; keeping the original stream deadline.')
+            return state, None
+    except RuntimeError:
+        state = {}
+    if unavailable_since is None:
+        unavailable_since = now
+        logger.warning('Waiting up to 120 seconds for the controller; stream countdown continues.')
+    if now - unavailable_since >= 120:
+        raise RuntimeError('The scheduled controller has been unavailable for 120 seconds')
+    return state, unavailable_since
+
+
 def run_session(params, parameters_path, game, mode='prod'):
     """Keep status/chat alive through breaks and sync Twitch away from the timing loop."""
     from chat.oauth import OAuthTokens
@@ -215,9 +233,8 @@ def run_session(params, parameters_path, game, mode='prod'):
     with process_mutex('Local\\GrandTheftWalkManager', 'A managed session is already running.'):
         try:
             previous = read_state(ROOT / 'runtime' / f'schedule-{mode}')
-            state = WalkerControl(game=previous['game']).snapshot()
             resume_live = (mode == 'prod' and previous['phase'] == 'live' and previous.get('obs_managed')
-                           and previous['deadline'] > time.time() and game in (None, previous['game']) and chat_ready(state))
+                           and previous['deadline'] > time.time() and game in (None, previous['game']))
         except (OSError, ValueError, KeyError, RuntimeError):
             resume_live = False
         schedule = BroadcastSchedule(params, mode, game, resume_live=resume_live)
@@ -227,6 +244,7 @@ def run_session(params, parameters_path, game, mode='prod'):
         worker = ThreadPoolExecutor(max_workers=2, thread_name_prefix='twitch-sync')
         future, published, retry_at = None, None, 0
         live_started = None
+        controller_unavailable_since = None
         ending_update = None
         service_retry_at = {}
 
@@ -335,9 +353,8 @@ def run_session(params, parameters_path, game, mode='prod'):
                     if schedule.data['phase'] == 'live':
                         if monotonic - last_poll > 5:
                             raise RuntimeError('PC sleep or a long interruption was detected')
-                        state = games.active.snapshot()
-                        if not chat_ready(state):
-                            raise RuntimeError('The scheduled game is no longer ready')
+                        state, controller_unavailable_since = poll_live_game(
+                            games.active, monotonic, controller_unavailable_since)
                         if obs is not None:
                             status = obs.client.get_stream_status()
                             if not status.output_active or getattr(status, 'output_reconnecting', False):
@@ -385,6 +402,7 @@ def run_session(params, parameters_path, game, mode='prod'):
                                 # OBS startup itself can use the last seconds of the window.
                                 if schedule.start(time.time()):
                                     live_started = time.monotonic()
+                                    controller_unavailable_since = None
                                     games.walking(True)
                                 elif obs is not None:
                                     obs.stop_stream()

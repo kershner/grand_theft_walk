@@ -26,13 +26,13 @@ from games import get_game
 HELP = {
     "walk": "!walk • Start autowalking. Alias: !w.",
     "stop": "!stop • Stop movement without exiting the controller. Alias: !s.",
-    "left": "!left [1-100] • Turn left in free mode; choose the next left in mission or explore mode. Alias: !l. Default: 1.",
-    "right": "!right [1-100] • Turn right in free mode; choose the next right in mission or explore mode. Alias: !r. Default: 1.",
+    "left": "!left [1-100] • Turn left in free or explore mode; choose the next left in mission mode. Alias: !l. Default: 1.",
+    "right": "!right [1-100] • Turn right in free or explore mode; choose the next right in mission mode. Alias: !r. Default: 1.",
     "up": "!up [1-100] • Look up in any navigation mode. Alias: !u. Default: 1.",
     "down": "!down [1-100] • Look down in any navigation mode. Alias: !d. Default: 1.",
     "center": "!center • Level the view without changing direction or navigation mode.",
-    "forward": "!forward [1-100] • Move forward that many one-second steps in free mode; choose straight ahead at the next junction in mission or explore mode. Alias: !f. Default: 1.",
-    "back": "!back [1-100] • Move backward that many one-second steps in free mode. Alias: !b. Default: 1.",
+    "forward": "!forward [1-100] • Move forward that many one-second steps in free or explore mode; choose straight ahead at the next junction in mission mode. Alias: !f. Default: 1.",
+    "back": "!back [1-100] • Move backward that many one-second steps in free or explore mode. Alias: !b. Default: 1.",
     "drop": "!drop • Let go of a ledge in San Andreas. Only works while climbing or hanging.",
     "jump": "!jump • High jump to clear buildings. Requires being on foot and on the ground. Alias: !j.",
     "respawn": "!respawn • Start a 60-second vote to kill the player and respawn normally. Vote !yes or !no; ties fail.",
@@ -40,7 +40,7 @@ HELP = {
     "no": "!no • Vote no on the active command vote.",
     "mode": "!mode <free|explore|mission> • Choose manual roaming, city and wilderness exploration, or mission navigation.",
     "free": "!free • Switch to manual roaming.",
-    "explore": "!explore • Explore pedestrian paths and open ground, remembering covered areas.",
+    "explore": "!explore • Keep a steady course across clear ground; turn around obstacles and avoid water where swimming is unavailable.",
     "mission": "!mission • Navigate toward the current mission.",
     "camera": "!camera [first|third]: Toggle the camera or select a perspective.",
     "help": "!help [command] • Show commands or details for a command.",
@@ -385,11 +385,12 @@ class ChatBot:
         settings = self.control.request(name, args)
         if name in {"walk", "stop"}:
             return "Autowalk toggled"
-        if name in {"left", "right", "forward"} and settings["mode"] in ("mission", "explore"):
+        if name in {"left", "right", "forward"} and settings["mode"] == "mission":
             hint = "Use !mode free for manual movement."
             if not settings["walking"]:
                 hint = "Use !walk to continue or !mode free for manual movement."
-            return f"{settings['mode'].capitalize()} mode: direction queued for the next junction. {hint}"
+            action = 'course change requested' if settings['mode'] == 'explore' else 'direction queued for the next junction'
+            return f"{settings['mode'].capitalize()} mode: {action}. {hint}"
         if name == "mode":
             return f"Navigation mode: {settings['mode']}."
         if name == "camera":

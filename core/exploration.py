@@ -406,7 +406,7 @@ class ExploreNavigator(PedestrianNavigator):
         self.journey_observed_at = None
         self.route_abandoned = True
 
-    def commit_fresh_course(self, position, headings, now):
+    def commit_fresh_course(self, position, headings, now, *, preferred_heading=None):
         """Pick less-used ground at a course change, then keep that decision."""
         def score(heading):
             target = (position[0] - math.sin(heading) * 36,
@@ -415,7 +415,9 @@ class ExploreNavigator(PedestrianNavigator):
             coverage = sum(self.coverage[self.coverage_cell(tuple(
                 a + (b - a) * step / 3 for a, b in zip(position, target)))]
                 for step in (1, 2, 3))
-            return (self.approach_blocked(position, target, now),
+            direction = (() if preferred_heading is None else
+                         (round(abs(angle_delta(heading, preferred_heading)), 6),))
+            return direction + (self.approach_blocked(position, target, now),
                     self.repeats_ground(position, target), known / max(1, crossings),
                     frequency / max(1, crossings), coverage)
 
@@ -576,7 +578,7 @@ class ExploreNavigator(PedestrianNavigator):
         self.crossing = False
         if self.local_target is not None:
             horizontal = distance(position, self.local_origin)
-            rise = abs(position[2] - self.local_origin[2])
+            rise = position[2] - self.local_origin[2]
             if (now > self.watchdogs_paused_until and rise > 2.5
                     and rise > horizontal * .65):
                 self.recovery_requested = True

@@ -242,8 +242,6 @@ def main(argv=None):
     parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if args.game == "vice_city" and args.seconds is None:
-        args.seconds = 60
     validate_seconds(parser, args.seconds)
     args.state_dir = (args.state_dir or get_game(args.game).state_dir).resolve()
     configure_logging(args.state_dir, args.game)

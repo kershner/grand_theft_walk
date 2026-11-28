@@ -151,6 +151,58 @@ class Node:
     links: tuple  # ((area, node), road_crossing)
 
 
+class WalkingSpeed:
+    """Measure sustained ground speed without counting pauses or large jumps."""
+
+    def __init__(self):
+        self.samples = deque()
+        self.normal = deque(maxlen=20)
+        self.speed = None
+        self.expected = 1.0
+        self.last_correction = float('-inf')
+
+    @property
+    def threshold(self):
+        return self.expected * .55
+
+    def pause(self):
+        self.samples.clear()
+        self.speed = None
+
+    def observe(self, position, now):
+        if self.samples:
+            elapsed = now - self.samples[-1][0]
+            step = math.dist(position, self.samples[-1][1])
+            if elapsed < 0 or elapsed > 1 or step > max(2, elapsed * 4):
+                self.pause()
+            elif elapsed < .1:
+                return False
+        self.samples.append((now, position))
+        while len(self.samples) > 2 and now - self.samples[1][0] >= 3:
+            self.samples.popleft()
+        duration = now - self.samples[0][0]
+        if duration < 3:
+            return False
+        samples = list(self.samples)
+        traveled = sum(math.dist(a[1], b[1]) for a, b in zip(samples, samples[1:]))
+        self.speed = traveled / duration
+        recent = [sample for sample in samples if now - sample[0] <= 1]
+        recent_duration = now - recent[0][0]
+        recent_speed = (sum(math.dist(a[1], b[1]) for a, b in zip(recent, recent[1:]))
+                        / recent_duration if recent_duration > 0 else 0.)
+        if max(.65, self.expected * .75) <= self.speed <= 3:
+            self.normal.append(self.speed)
+            self.expected = sorted(self.normal)[len(self.normal) // 2]
+        # A complete stall retains the existing jump/turn recovery. Slow sliding
+        # gets only the gentle turn, with another full window before trying again.
+        if (.2 <= self.speed < self.threshold and .2 <= recent_speed < self.threshold
+                and now - self.last_correction >= 4):
+            self.last_correction = now
+            self.samples.clear()
+            return True
+        return False
+
+
 def read_area(data, area):
     if len(data) < 20:
         raise ValueError(f"Truncated path header in area {area}")

@@ -114,7 +114,10 @@ class Game:
             "heading": heading, "camera_heading": math.atan2(-front[0], front[1]),
             "camera_pitch": math.atan2(front[2], math.hypot(front[0], front[1])),
             "standing": bool(block[0x154] & 1), "in_air": bool(block[0x155] & 8),
-            "in_water": water, "drowning": water, "vertical_speed": vertical,
+            # Buoyancy can touch standing pedestrians in shallow water. Native
+            # drowning damage clears bIsStanding; contact alone must not lock input.
+            "in_water": water, "drowning": water and not bool(block[0x154] & 1),
+            "vertical_speed": vertical,
             "health": health, "armor": armor, "max_health": 100, "interior": 0,
             "in_vehicle": bool(block[0x314]), "player_state": mem.byte(PLAYER_INFO + 0xD8),
             "ped_state": struct.unpack_from("<I", block, 0x224)[0],
