@@ -1,13 +1,23 @@
 """Tests for interior access, faction neutrality, and runtime-state restoration."""
 
 import hashlib
+import math
+import subprocess
 import struct
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from games.san_andreas.game import FIRST_PERSON, FirstPersonCamera, GANG_WARS_ACTIVE, Game, PED_POOL, PED_SIZE, RELATIONSHIP_TABLE, ROTATE_PLAYER, RuntimeChanges, WalkingPace, apply_peaceful_mode
+from games.san_andreas.camera import (
+    CAMERA_ANCHOR_CALL, CAMERA_ANCHOR_CODE, CAMERA_ANCHOR_ORIGINAL,
+    CAMERA_VERTICAL_LEAD, CAMERA_VERTICAL_LEAD_DISABLED, CAMERA_VERTICAL_LEAD_ORIGINAL,
+    FIRST_PERSON, ROTATE_PLAYER, FirstPersonCamera, anchor_code,
+)
+from games.san_andreas.game import (
+    GANG_WARS_ACTIVE, PED_POOL, PED_SIZE, RELATIONSHIP_TABLE,
+    Game, RuntimeChanges, WalkingPace, apply_peaceful_mode,
+)
 from tests.fixtures import MemoryFixture
 
 
@@ -93,10 +103,6 @@ class PeacefulTests(unittest.TestCase):
         self.assertEqual(self.mem.u32(self.objects + 0x4F0), 0x432FFFF0)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class CameraTests(unittest.TestCase):
 
     def setUp(self):
@@ -105,13 +111,15 @@ class CameraTests(unittest.TestCase):
         path = Path(self.temp.name) / "ZMenuSA.asi"
         data = b"verified camera fixture"
         path.write_bytes(data)
-        self.hash_patch = patch("games.san_andreas.game.CAMERA_MODULE_SHA256", hashlib.sha256(data).hexdigest())
+        self.hash_patch = patch("games.san_andreas.camera.CAMERA_MODULE_SHA256", hashlib.sha256(data).hexdigest())
         self.hash_patch.start()
         self.addCleanup(self.hash_patch.stop)
         self.module = {"base": 0x10000000, "size": 0x600000, "path": path}
         self.mem = MemoryFixture()
         self.mem.module = Mock(return_value=self.module)
         self.camera = FirstPersonCamera(self.mem)
+        self.mem.write(self.module["base"] + CAMERA_VERTICAL_LEAD, CAMERA_VERTICAL_LEAD_ORIGINAL)
+        self.mem.write(self.module["base"] + CAMERA_ANCHOR_CALL, CAMERA_ANCHOR_ORIGINAL)
 
     def flag(self, offset):
         return self.mem.byte(self.module["base"] + offset)
@@ -127,6 +135,78 @@ class CameraTests(unittest.TestCase):
 
     def test_unknown_version_cannot_write_camera_memory(self):
         self.module["path"].write_bytes(b"unsupported version")
+        before = dict(self.mem.data)
         self.assertFalse(self.camera.apply(True))
         self.assertIn("Unsupported", self.camera.error)
-        self.assertFalse(self.mem.data)
+        self.assertEqual(self.mem.data, before)
+
+    def test_vertical_lead_is_disabled_only_in_first_person_and_restored(self):
+        address = self.module["base"] + CAMERA_VERTICAL_LEAD
+        self.assertTrue(self.camera.apply(True))
+        self.assertEqual(self.mem.read(address, 5), CAMERA_VERTICAL_LEAD_DISABLED)
+        self.assertTrue(self.camera.apply(False))
+        self.assertEqual(self.mem.read(address, 5), CAMERA_VERTICAL_LEAD_ORIGINAL)
+        self.camera.apply(True)
+        self.camera.close()
+        self.assertEqual(self.mem.read(address, 5), CAMERA_VERTICAL_LEAD_ORIGINAL)
+
+    def test_head_anchor_is_installed_and_unhooked_with_first_person(self):
+        base = self.module["base"]
+        call = base + CAMERA_ANCHOR_CALL
+        self.assertTrue(self.camera.apply(True))
+        target = call + 5 + struct.unpack("<i", self.mem.read(call + 1, 4))[0]
+        self.assertEqual(target, base + CAMERA_ANCHOR_CODE)
+        thunk = anchor_code(base)
+        self.assertEqual(self.mem.read(target, len(thunk)), thunk)
+        self.assertTrue(self.camera.apply(False))
+        self.assertEqual(self.mem.read(call, 5), CAMERA_ANCHOR_ORIGINAL)
+        self.camera.apply(True)
+        self.camera.close()
+        self.assertEqual(self.mem.read(call, 5), CAMERA_ANCHOR_ORIGINAL)
+
+    def test_unexpected_camera_code_prevents_all_writes(self):
+        for offset in (CAMERA_ANCHOR_CALL, CAMERA_ANCHOR_CODE, CAMERA_VERTICAL_LEAD):
+            with self.subTest(offset=offset):
+                address = self.module["base"] + offset
+                original = self.mem.read(address, 5)
+                self.mem.write(address, b"other")
+                before = dict(self.mem.data)
+                self.assertFalse(self.camera.apply(True))
+                self.assertEqual(self.mem.data, before)
+                self.mem.write(address, original)
+
+    def test_fall_and_unsettled_landing_release_player_rotation(self):
+        state = dict(ready=True, ped=123, identity="a", standing=True,
+                     in_air=False, vertical_speed=0)
+        self.assertFalse(self.camera.rotation_allowed(state, 1))
+        self.assertTrue(self.camera.rotation_allowed(state, 1.61))
+        self.assertFalse(self.camera.rotation_allowed(dict(state, in_air=True), 2))
+        self.assertFalse(self.camera.rotation_allowed(state, 3))
+        self.assertFalse(self.camera.rotation_allowed(dict(state, standing=False), 3.4))
+        self.assertFalse(self.camera.rotation_allowed(state, 3.5))
+        self.assertFalse(self.camera.rotation_allowed(state, 4))
+        self.assertTrue(self.camera.rotation_allowed(state, 4.11))
+        self.assertFalse(self.camera.rotation_allowed(dict(state, identity="b"), 5))
+
+    def test_descent_and_invalid_velocity_do_not_allow_rotation(self):
+        state = dict(ready=True, ped=123, identity="a", standing=True, in_air=False)
+        for speed in (-.9, .4, math.nan, math.inf):
+            self.assertFalse(self.camera.rotation_allowed(dict(state, vertical_speed=speed), 10))
+
+    def test_anchor_executes_with_native_x86_calling_convention(self):
+        root = Path(__file__).resolve().parents[2]
+        compiler = root / "games/san_andreas/runtime/build/tcc/tcc.exe"
+        if not compiler.exists():
+            self.skipTest("Native x86 test requires the local TinyCC compiler")
+        binary = Path(self.temp.name) / "camera.bin"
+        binary.write_bytes(anchor_code(0x10000000))
+        program = Path(self.temp.name) / "camera-test.exe"
+        subprocess.run([str(compiler), "-o", str(program), str(root / "tests/native_sa_camera.c")],
+                       check=True, capture_output=True, text=True)
+        result = subprocess.run([str(program), str(binary)], check=True,
+                                capture_output=True, text=True, timeout=10)
+        self.assertIn("checks passed", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

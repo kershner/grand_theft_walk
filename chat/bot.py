@@ -25,30 +25,30 @@ from games import get_game
 
 
 HELP = {
-    "walk": "!walk • Start autowalking. Alias: !w.",
-    "stop": "!stop • Stop movement without exiting the controller. Alias: !s.",
-    "left": "!left [1-100] • Turn left in free or explore mode; choose the next left in mission mode. Alias: !l. Default: 1.",
-    "right": "!right [1-100] • Turn right in free or explore mode; choose the next right in mission mode. Alias: !r. Default: 1.",
-    "up": "!up [1-100] • Look up in any navigation mode. Alias: !u. Default: 1.",
-    "down": "!down [1-100] • Look down in any navigation mode. Alias: !d. Default: 1.",
-    "center": "!center • Level the view without changing direction or navigation mode.",
-    "forward": "!forward [1-100] • Move forward that many one-second steps in free or explore mode; choose straight ahead at the next junction in mission mode. Alias: !f. Default: 1.",
-    "back": "!back [1-100] • Move backward that many one-second steps in free or explore mode. Alias: !b. Default: 1.",
-    "drop": "!drop • Let go of a ledge in San Andreas. Only works while climbing or hanging.",
-    "jump": "!jump • High jump to clear buildings. Requires being on foot and on the ground. Alias: !j.",
-    "respawn": "!respawn • Start a 60-second vote to kill the player and respawn normally. Vote !yes or !no; ties fail.",
-    "radio": f"!radio <on|off|next|prev|random> • Start a 20-second vote for the on-foot radio. Next/prev turn it on and wrap; random changes stations every {RANDOM_INTERVAL_SECONDS / 60:g} minutes. Manual choices leave random mode. Vote !yes or !no; ties fail.",
-    "yes": "!yes • Vote yes on the active command vote.",
-    "no": "!no • Vote no on the active command vote.",
-    "mode": "!mode <free|explore|mission> • Choose manual roaming, city and wilderness exploration, or mission navigation.",
-    "free": "!free • Switch to manual roaming.",
-    "explore": "!explore • Keep a steady course across clear ground; turn around obstacles and avoid water where swimming is unavailable.",
-    "mission": "!mission • Navigate toward the current mission.",
-    "camera": "!camera [first|third]: Toggle the camera or select a perspective.",
-    "help": "!help [command] • Show commands or details for a command.",
-    "more": "!more • Show the remaining commands.",
-    "info": "!info • Show the current area, game time, weather, navigation mode, mission, and stream countdown.",
-    "vote": "!vote <1|2|3> • Vote for the next mission. Your latest vote counts.",
+    "walk": "!walk (!w) • Start walking.",
+    "stop": "!stop (!s) • Stop walking.",
+    "left": "!left [1-100] (!l) • Turn left; take the next left in mission mode. Default: 1.",
+    "right": "!right [1-100] (!r) • Turn right; take the next right in mission mode. Default: 1.",
+    "up": "!up [1-100] (!u) • Look up. Default: 1.",
+    "down": "!down [1-100] (!d) • Look down. Default: 1.",
+    "center": "!center • Level the view.",
+    "forward": "!forward [1-100] (!f) • Walk forward for N seconds; go straight in mission mode. Default: 1.",
+    "back": "!back [1-100] (!b) • Walk backward for N seconds (free/explore). Default: 1.",
+    "drop": "!drop • Release a ledge (San Andreas).",
+    "jump": "!jump (!j) • High jump. Must be on foot and grounded.",
+    "respawn": "!respawn • 60-second respawn vote. !yes / !no; ties fail.",
+    "radio": f"!radio <on|off|next|prev|random> • Random toggles {RANDOM_INTERVAL_SECONDS / 60:g}-min station changes without muting. Next/prev keep the timer; on/off disable random.",
+    "yes": "!yes • Vote yes.",
+    "no": "!no • Vote no.",
+    "mode": "!mode <free|explore|mission> • Set navigation mode.",
+    "free": "!free • Manual roaming.",
+    "explore": "!explore • Roam automatically around obstacles.",
+    "mission": "!mission • Walk to the current mission.",
+    "camera": "!camera [first|third] • Toggle or choose the view.",
+    "help": "!help [command] • List commands or show usage.",
+    "more": "!more • List more commands.",
+    "info": "!info • Location, time, weather, mission and stream status.",
+    "vote": "!vote <1|2|3> • Choose the next mission. Latest vote counts.",
 }
 ALIASES = {
     "w": "walk",
@@ -384,15 +384,6 @@ class ChatBot:
             return self.command_voting.cast(viewer, name)
         if name == "respawn":
             return self._respawn_vote(viewer, state)
-        if name == "radio":
-            session = state.get('session', state.get('pid', 'controller'))
-
-            def apply_radio(command, arguments):
-                self.control.request(command, arguments, expected_session=session)
-                return 'Radio change requested.'
-
-            return self.command_voting.start('radio', args, viewer, f'Radio: {args[0]}',
-                                             execute=apply_radio)
         return self._execute(name, args)
 
     def _execute(self, name, args):
@@ -410,6 +401,8 @@ class ChatBot:
         if name == "camera":
             perspective = "first" if settings["first_person"] else "third"
             return f"Camera: {perspective} person."
+        if name == "radio":
+            return "Radio change requested."
 
     def _schedule(self):
         return read_schedule(self.schedule_record)

@@ -265,6 +265,13 @@ class ControllerRespawnTests(StateTestCase):
                 controller.missions.tick.return_value = False
                 controller.movement.navigator = None
                 controller.movement.keys.held = set()
+                controller.radio = Mock()
+                autosave.tick.return_value = True
+                self.assertTrue(controller.tick(9))
+                controller.radio.tick.assert_called_once_with(None, state, suspended=False)
+                controller.update_game.assert_called_with(state, 9, True)
+                controller.update_game.reset_mock()
+                autosave.tick.return_value = False
                 req = dict(control_request(), session=controller.session)
                 write_state(controller.control_path, dict(controller.settings, respawn=req))
                 self.assertTrue(controller.tick(10))

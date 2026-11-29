@@ -49,6 +49,8 @@ class MemoryFixture:
     def unpack(self, address, fmt):
         return struct.unpack("<" + fmt, self.read(address, struct.calcsize("<" + fmt)))
 
+    write_code = write
+
     def u32(self, address):
         return self.unpack(address, "I")[0]
 

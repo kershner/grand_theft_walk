@@ -1,6 +1,5 @@
 """San Andreas 1.0 runtime profile. See docs/SOURCES.txt for the verified layouts."""
 
-import hashlib
 import logging
 import math
 import re
@@ -11,6 +10,7 @@ from core.controls import bind_action_key
 from core.missions import load_destinations
 from core.saves import Autosave as SharedAutosave
 from games import Capabilities
+from games.san_andreas.camera import FirstPersonCamera
 
 
 CAPABILITIES = Capabilities(
@@ -53,12 +53,6 @@ ENTITY_POOLS = (
 )  # Object pool uses CCutsceneObject storage.
 CHEAT_IDS = {"health": 61, "oxygen": 62, "no_wanted": 65, "no_hunger": 68, "ammo": 72}
 
-CAMERA_MODULE = "ZMenuSA.asi"
-CAMERA_MODULE_SHA256 = (
-    "b07eb04be443736ea2039ecb6bd4fab64c0eebc2f0e90205f2638d3466595ee1"
-)
-FIRST_PERSON = 0x582EF2
-ROTATE_PLAYER = 0x582F38
 ZONE_COUNT = 0xBA3794
 ZONES = 0xBA3798
 WEATHER_NAMES = (
@@ -807,62 +801,6 @@ def apply_peaceful_mode(game, changes):
         for offset in (12, 16):
             changes.patch(ped["address"] + 0x4E0 + offset, bytes(4), mask, ped["guard"])
     return len(pedestrians)
-
-
-class FirstPersonCamera:
-    def __init__(self, memory):
-        self.mem = memory
-        self.bound = None
-        self.original = None
-        self.enabled = None
-        self.error = None
-
-    def apply(self, enabled, rotate_player=True):
-        try:
-            module = self.mem.module(CAMERA_MODULE)
-            if module is None:
-                raise RuntimeError("First-person mod is not installed or loaded")
-            if self.bound != module:
-                if (
-                    module["size"] <= ROTATE_PLAYER
-                    or hashlib.sha256(module["path"].read_bytes()).hexdigest()
-                    != CAMERA_MODULE_SHA256
-                ):
-                    raise RuntimeError("Unsupported first-person mod version")
-                current = tuple(
-                    self.mem.byte(module["base"] + offset)
-                    for offset in (FIRST_PERSON, ROTATE_PLAYER)
-                )
-                if any(value not in (0, 1) for value in current):
-                    raise RuntimeError("Invalid first-person camera flags")
-                self.bound, self.original = module, current
-            base = module["base"]
-            # Forcing the ped to face the camera fights the game's backward input.
-            values = (
-                ((ROTATE_PLAYER, int(rotate_player)), (FIRST_PERSON, 1))
-                if enabled
-                else ((FIRST_PERSON, 0), (ROTATE_PLAYER, self.original[1]))
-            )
-            for offset, value in values:
-                if self.mem.byte(base + offset) != value:
-                    self.mem.write(base + offset, bytes((value,)))
-            self.enabled, self.error = enabled, None
-            return True
-        except (OSError, RuntimeError, ValueError) as error:
-            self.error = str(error)
-            return False
-
-    def close(self):
-        if self.bound is not None and self.mem.module(CAMERA_MODULE) == self.bound:
-            for offset, value in zip((FIRST_PERSON, ROTATE_PLAYER), self.original):
-                self.mem.write(self.bound["base"] + offset, bytes((value,)))
-
-    def report(self):
-        return {
-            "available": self.bound is not None,
-            "first_person": self.enabled,
-            "error": self.error,
-        }
 
 
 MENU = 0xBA6748

@@ -57,7 +57,7 @@ class Radio:
     def enabled(self):
         return self.address is not None
 
-    def tick(self, request, state, *, saving=False, now=None):
+    def tick(self, request, state, *, suspended=False, now=None):
         if not self.enabled:
             return
         now = time.monotonic() if now is None else now
@@ -66,18 +66,19 @@ class Radio:
             if request.get('session') == self.session and not request_expired(request):
                 action = request.get('action')
                 if action == 'random':
-                    self.station = random.randrange(len(self.stations))
-                    self.on = self.random_mode = True
-                    self.next_random_at = now + RANDOM_INTERVAL_SECONDS
+                    self.random_mode = not self.random_mode
+                    if self.random_mode:
+                        self.station = random.randrange(len(self.stations))
+                        self.on = True
+                    self.next_random_at = now + RANDOM_INTERVAL_SECONDS if self.random_mode else None
                 elif action in ('next', 'prev'):
                     self.station = (self.station + (1 if action == 'next' else -1)) % len(self.stations)
                     self.on = True
                 elif action in ('on', 'off'):
                     self.on = action == 'on'
-                if action in ('on', 'off', 'next', 'prev'):
                     self.random_mode = False
                     self.next_random_at = None
-        active = self.on and can_control(state) and not state.get('in_vehicle') and not saving
+        active = self.on and can_control(state) and not state.get('in_vehicle') and not suspended
         if active and self.random_mode and now >= self.next_random_at:
             # Draw from all OTHER stations, so every scheduled switch changes it.
             self.station = (self.station + random.randrange(1, len(self.stations))) % len(self.stations)

@@ -89,6 +89,7 @@ api(
     w.BOOL,
 )
 api(k32, "GetExitCodeProcess", [w.HANDLE, c.POINTER(w.DWORD)], w.BOOL)
+api(k32, "FlushInstructionCache", [w.HANDLE, c.c_void_p, c.c_size_t], w.BOOL)
 api(u32, "GetForegroundWindow", [], w.HWND)
 api(u32, "GetWindowThreadProcessId", [w.HWND, c.POINTER(w.DWORD)], w.DWORD)
 
@@ -252,6 +253,11 @@ class Memory:
 
     def unpack(self, address, fmt):
         return struct.unpack("<" + fmt, self.read(address, struct.calcsize("<" + fmt)))
+
+    def write_code(self, address, data):
+        self.write(address, data)
+        if not k32.FlushInstructionCache(self.handle, address, len(data)):
+            raise c.WinError(c.get_last_error())
 
     def u32(self, address):
         return self.unpack(address, "I")[0]

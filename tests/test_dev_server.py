@@ -72,28 +72,26 @@ class ChatFixture(StateTestCase):
 class ChatProtocolContract:
     """Game identity, capability discovery, and session isolation for each adapter."""
 
-    def test_radio_actions_wait_twenty_seconds_and_only_apply_passed_votes(self):
+    def test_all_radio_actions_apply_immediately_without_a_vote(self):
         for action in ('on', 'off', 'next', 'prev', 'random'):
             with self.subTest(action=action):
-                before = self.control()
                 self.command('radio ' + action)
-                self.assertEqual(self.control(), before)
-                self.assertEqual(self.timer.call_args.args[0], 20)
-                self.command('radio off')
-                self.assertIn('Vote already in progress', self.client.get('/chat').json['messages'][-1])
-                finish = self.timer.call_args.args[1]
-                finish()
                 request = self.control()['radio']
                 self.assertEqual(request['action'], action)
                 self.assertEqual(request['session'], 'session-a')
-                finish()
-                self.assertEqual(self.control()['radio'], request)
-                self.client.get('/chat')  # Deliver results before the next vote.
-        before = self.control()
-        self.command('radio off')
-        self.app.test_client().get('/cmd/no')
-        self.timer.call_args.args[1]()
-        self.assertEqual(self.control(), before)  # A tied vote fails.
+                self.assertFalse(self.voting.vote.active)
+        self.timer.assert_not_called()
+
+    def test_radio_does_not_interrupt_an_active_respawn_vote(self):
+        self.command('respawn')
+        vote = self.voting.vote
+        timers = self.timer.call_count
+        for action in ('on', 'off', 'next', 'prev', 'random'):
+            self.command('radio ' + action)
+            self.assertEqual(self.control()['radio']['action'], action)
+            self.assertIs(self.voting.vote, vote)
+            self.assertTrue(vote.active)
+        self.assertEqual(self.timer.call_count, timers)
 
     def test_radio_rejects_invalid_arguments_and_unavailable_bridge(self):
         for suffix in ('', 'shuffle', 'on off', 'next 2'):
@@ -108,14 +106,15 @@ class ChatProtocolContract:
         self.assertIn('not available', self.client.get('/chat').json['messages'][-1])
         self.timer.assert_not_called()
 
-    def test_radio_vote_cannot_apply_to_a_replacement_game_session(self):
+    def test_radio_requests_use_the_current_game_session(self):
         self.command('radio random')
+        request = self.control()['radio']
         self.state['session'] = 'replacement'
         self.write('state', self.state)
-        self.timer.call_args.args[1]()
-        self.assertEqual(self.control(), self.settings)
-        self.assertTrue(any('game session changed' in message
-                            for message in self.client.get('/chat').json['messages']))
+        self.command('radio next')
+        self.assertEqual(self.control()['radio']['session'], 'replacement')
+        self.assertNotEqual(self.control()['radio']['id'], request['id'])
+        self.timer.assert_not_called()
 
     def test_explore_directions_are_silent_and_preserve_autowalk(self):
         for walking in (False, True):

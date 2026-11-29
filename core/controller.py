@@ -738,9 +738,10 @@ class Controller:
         if self.capabilities.walk_binding and now - self.bindings_at > 0.75:
             self.backend.bind_walk_key(self.game, self.bindings)
             self.bindings_at = now
+        rotation = getattr(self.camera, "rotation_allowed", None)
         requested_camera = (
             self.settings["first_person"],
-            not self.movement.backing_up(now),
+            (rotation is None or rotation(state, now)) and not self.movement.backing_up(now),
         )
         if (
             self.camera is not None
@@ -870,7 +871,7 @@ class Controller:
         respawn_request = self.settings.get("respawn")
         respawn_pending = self.respawn and (self.respawn.active or self.respawn.requested(respawn_request))
         saving = self.autosave.tick(state, now, self.settings["autosave"] and not respawn_pending) if self.autosave else False
-        self.radio.tick(self.settings.get('radio'), state, saving=saving or bool(respawn_pending))
+        self.radio.tick(self.settings.get('radio'), state, suspended=bool(respawn_pending))
         if self.respawn and self.respawn.tick(respawn_request, state, now, saving=saving):
             self.movement.stop()
             if self.movement.navigator:

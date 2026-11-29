@@ -67,15 +67,53 @@ class RadioTests(StateTestCase):
                 self.assertFalse(radio.on or radio.random_mode)
                 self.assertEqual(radio.station, 6)
 
-    def test_manual_commands_leave_random_mode(self):
-        for action in ('on', 'off', 'next', 'prev'):
+    def test_next_and_prev_preserve_random_deadline_and_timed_changes(self):
+        for game in STATIONS:
+            for action, step in (('next', 1), ('prev', -1)):
+                with self.subTest(game=game, action=action):
+                    radio = self.radio(game)
+                    with patch('core.radio.RANDOM_INTERVAL_SECONDS', 10), patch('core.radio.random.randrange', return_value=2):
+                        radio.tick(self.request('random'), self.state(), now=100)
+                        radio.tick(self.request(action), self.state(), now=105)
+                        selected = (2 + step) % len(STATIONS[game])
+                        self.assertEqual(radio.station, selected)
+                        self.assertTrue(radio.on and radio.random_mode)
+                        self.assertEqual(radio.next_random_at, 110)
+                        radio.tick(None, self.state(), now=109.99)
+                        self.assertEqual(radio.station, selected)
+                        radio.tick(None, self.state(), now=110)
+                        self.assertEqual(radio.station, (selected + 2) % len(STATIONS[game]))
+                        self.assertEqual(radio.next_random_at, 120)
+
+    def test_random_toggle_stops_timer_without_changing_or_muting_station(self):
+        for game in STATIONS:
+            with self.subTest(game=game):
+                radio = self.radio(game)
+                with patch('core.radio.random.randrange', return_value=2):
+                    request = self.request('random')
+                    radio.tick(request, self.state(), now=1)
+                    radio.tick(request, self.state(), now=2)
+                    self.assertTrue(radio.random_mode)  # Re-reading a request is not a toggle.
+                    radio.tick(self.request('random'), self.state(), now=3)
+                    self.assertFalse(radio.random_mode)
+                    self.assertIsNone(radio.next_random_at)
+                    self.assertTrue(radio.on)
+                    self.assertEqual(radio.station, 2)
+                    radio.tick(None, self.state(), now=1000)
+                    self.assertEqual(radio.station, 2)
+                    radio.tick(self.request('random'), self.state(), now=1001)
+                    self.assertTrue(radio.on and radio.random_mode)
+                    self.assertEqual(radio.next_random_at, 1301)
+
+    def test_on_and_off_leave_random_mode(self):
+        for action in ('on', 'off'):
             radio = self.radio('san_andreas')
             radio.tick(self.request('random'), self.state(), now=1)
             radio.tick(self.request(action), self.state(), now=2)
             self.assertFalse(radio.random_mode)
             self.assertIsNone(radio.next_random_at)
 
-    def test_paused_vehicle_dead_and_saving_suspend_native_lease_without_losing_selection(self):
+    def test_paused_vehicle_dead_and_respawn_suspend_native_lease_without_losing_selection(self):
         radio = self.radio('san_andreas')
         radio.tick(self.request('on'), self.state())
         self.assertEqual(radio.mem.u32(radio.address + 12), 1)
@@ -84,7 +122,7 @@ class RadioTests(StateTestCase):
             radio.tick(None, state)
             self.assertEqual(radio.mem.u32(radio.address + 12), 0)
             self.assertTrue(radio.on)
-        radio.tick(None, self.state(), saving=True)
+        radio.tick(None, self.state(), suspended=True)
         self.assertEqual(radio.mem.u32(radio.address + 12), 0)
         radio.tick(None, self.state())
         self.assertEqual(radio.mem.u32(radio.address + 12), 1)
