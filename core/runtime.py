@@ -23,7 +23,8 @@ DIRECTIONS = {"left", "right", "forward", "back", "up", "down"}
 VIEW_COMMANDS = {"up", "down", "center"}
 MOVEMENT_COMMANDS = DIRECTIONS | {"walk", "stop", "jump", "drop", "center"}
 COMMAND_CAPABILITIES = {"up": "view", "down": "view", "center": "view",
-                        "jump": "jump", "drop": "ledge_drop", "respawn": "respawn", "camera": "first_person"}
+                        "jump": "jump", "drop": "ledge_drop", "respawn": "respawn", "camera": "first_person",
+                        "radio": "radio"}
 DEFAULTS = {
     "walking": False,
     "protection": True,
@@ -101,7 +102,7 @@ def read_controls(path, settings):
     mode = requested.get("mode")
     if mode in MODES:
         settings["mode"] = mode
-    for key in ("steering", "jump", "view", "respawn"):
+    for key in ("steering", "jump", "view", "respawn", "radio"):
         if isinstance(requested.get(key), dict):
             settings[key] = requested[key]
 
@@ -120,6 +121,8 @@ def command_supported(state, name):
         return True
     capabilities = state.get("capabilities")
     if capabilities is None:
+        if name == "radio":
+            return False
         # Preserve the original San Andreas protocol before capability reports.
         return state.get("game", "san_andreas") == "san_andreas"
     return isinstance(capabilities, dict) and capabilities.get(capability) is True
@@ -178,6 +181,11 @@ class WalkerControl:
                 queue_movement(settings, name, int(args[0]) if args else 1)
             elif name == "respawn":
                 settings["respawn"] = dict(control_request(), session=state.get("session", state.get("pid", "controller")))
+            elif name == "radio":
+                if len(args) != 1 or args[0] not in ("on", "off", "next", "prev", "random"):
+                    raise ValueError("Use !radio <on|off|next|prev|random>.")
+                settings["radio"] = dict(control_request(), action=args[0],
+                                          session=state.get("session", state.get("pid", "controller")))
             elif name == "mode":
                 settings["mode"] = args[0]
             elif name == "camera":

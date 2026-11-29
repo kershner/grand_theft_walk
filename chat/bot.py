@@ -8,6 +8,7 @@ from pathlib import Path
 
 from core.files import read_state
 from core.missions import CommandVoting
+from core.radio import RANDOM_INTERVAL_SECONDS
 from core.runtime import (
     DIRECTIONS,
     MODES,
@@ -36,6 +37,7 @@ HELP = {
     "drop": "!drop • Let go of a ledge in San Andreas. Only works while climbing or hanging.",
     "jump": "!jump • High jump to clear buildings. Requires being on foot and on the ground. Alias: !j.",
     "respawn": "!respawn • Start a 60-second vote to kill the player and respawn normally. Vote !yes or !no; ties fail.",
+    "radio": f"!radio <on|off|next|prev|random> • Start a 20-second vote for the on-foot radio. Next/prev turn it on and wrap; random changes stations every {RANDOM_INTERVAL_SECONDS / 60:g} minutes. Manual choices leave random mode. Vote !yes or !no; ties fail.",
     "yes": "!yes • Vote yes on the active command vote.",
     "no": "!no • Vote no on the active command vote.",
     "mode": "!mode <free|explore|mission> • Choose manual roaming, city and wilderness exploration, or mission navigation.",
@@ -98,7 +100,7 @@ def schedule_countdown(schedule):
             return ''
         hours, minutes = divmod(max(0, math.ceil((deadline - time.time()) / 60)), 60)
         duration = (f'{hours}h' if hours else '') + (f'{minutes}m' if minutes or not hours else '')
-        label = {'live': 'Gameplay ends in', 'starting': 'Walking starts in',
+        label = {'live': 'Next stream break in', 'starting': 'Walking starts in',
                  'ending': 'Stream ends in'}.get(phase, 'Next session in')
         if phase == 'preparing':
             return 'Preparing the next broadcast'
@@ -342,7 +344,7 @@ class ChatBot:
         if name == "more":
             if activity:
                 self._note_command()
-            commands = ("up", "down", "center", "free", "explore", "mission", "camera", "help", "info")
+            commands = ("up", "down", "center", "free", "explore", "mission", "camera", "radio", "help", "info")
             available = " • ".join(f"!{command}" for command in commands if command_supported(state, command))
             return f"More: {available} • Type !help <cmd> for details."
         require_command(state, name)
@@ -363,6 +365,8 @@ class ChatBot:
             valid = len(args) == 1 and args[0] in MODES
         elif name == "camera":
             valid = args in ([], ["first"], ["third"])
+        elif name == "radio":
+            valid = len(args) == 1 and args[0] in ("on", "off", "next", "prev", "random")
         else:
             valid = not args
         if not valid:
@@ -380,6 +384,15 @@ class ChatBot:
             return self.command_voting.cast(viewer, name)
         if name == "respawn":
             return self._respawn_vote(viewer, state)
+        if name == "radio":
+            session = state.get('session', state.get('pid', 'controller'))
+
+            def apply_radio(command, arguments):
+                self.control.request(command, arguments, expected_session=session)
+                return 'Radio change requested.'
+
+            return self.command_voting.start('radio', args, viewer, f'Radio: {args[0]}',
+                                             execute=apply_radio)
         return self._execute(name, args)
 
     def _execute(self, name, args):

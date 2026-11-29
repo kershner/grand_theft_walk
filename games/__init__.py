@@ -22,6 +22,7 @@ class Capabilities:
     autosave: bool = False
     view: bool = False
     hide_hud: bool = False
+    radio: bool = False
 
     def report(self):
         return asdict(self)

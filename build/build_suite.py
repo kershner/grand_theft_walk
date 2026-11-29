@@ -160,7 +160,9 @@ def build(keep_stage=False):
     for game in GAMES:
         filename = f"{game}_poster_2560x1440.png"
         copy_file(ROOT / "misc" / filename, stage / "misc" / filename)
-    copy_file(ROOT / "misc/artwork_manifest.json", stage / "misc/artwork_manifest.json")
+    artwork_manifest = ROOT / "misc/artwork_manifest.json"
+    if artwork_manifest.is_file():
+        copy_file(artwork_manifest, stage / "misc/artwork_manifest.json")
     for name in ("__init__.py", "build_suite.py", "setup/__init__.py", "setup/setup.py",
                  "setup/Setup.cmd", "setup/Setup.ps1", "native/build.ps1",
                  "native/save_bridge.c", "native/save_request.c", "native/save_shared.h",

@@ -20,7 +20,7 @@ from core.winmemory import Memory as ProcessMemory, RuntimeChanges as SharedRunt
 from games import Capabilities
 
 
-CAPABILITIES = Capabilities(protection=True, unlock_map=True, walk_binding=True, walking_pace=True, first_person=True, respawn=True, jump=True, autosave=True, view=True)
+CAPABILITIES = Capabilities(protection=True, unlock_map=True, walk_binding=True, walking_pace=True, first_person=True, respawn=True, jump=True, autosave=True, view=True, radio=True)
 WALK_KEYS = {"forward": "w", "back": "s"}
 # Calibrated native input: roughly 0.2 degrees per mouse unit. Keep the
 # 80-unit shared turn limit near 32 degrees/second, with matching view nudges.

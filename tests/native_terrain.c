@@ -6,6 +6,141 @@
 
 static int calls;
 
+static BYTE fake_music[0x4000], fake_ped[0x800], fake_menu, fake_pause;
+static WORD fake_disabled;
+static DWORD fake_player;
+static int audio_starts, audio_stops, audio_station, audio_on;
+static int audio_pauses, audio_frequencies;
+
+static void __fastcall fake_pause_check(void *object, void *unused) {
+    assert(object == fake_music);
+    audio_pauses++;
+}
+static void __fastcall fake_frequency(void *object, void *unused, int channel, int id, float factor) {
+    assert((DWORD)object == sa_hardware && channel == 37 && id == 0 && factor == 1.0f);
+    audio_frequencies++;
+}
+
+static void __fastcall fake_mode(void *object, void *unused, DWORD mode) {
+    assert(object == fake_music);
+    *(BYTE *)music_mode = mode;
+    if (music_upcoming) *(BYTE *)music_upcoming = mode;
+}
+static void __fastcall fake_play(void *object, void *unused, DWORD station, DWORD loop) {
+    assert(object == fake_music && loop == 1 && *(BYTE *)music_mode == 0);
+    audio_station = station; audio_starts++; audio_on = 1;
+}
+static void __fastcall fake_stop(void *object, void *unused) {
+    assert(object == fake_music);
+    audio_stops++; audio_on = 0;
+}
+static void __fastcall fake_sa_start(void *object, void *unused,
+        int station, int bass, float gain, int skip) {
+    assert((DWORD)object == 0x8CB6F8 && bass == 0 && gain == 0 && skip == 0);
+    audio_station = station; audio_starts++; audio_on = 1;
+}
+static void __fastcall fake_sa_stop(void *object, void *unused, DWORD settings, DWORD paused) {
+    assert((DWORD)object == 0x8CB6F8 && !settings && !paused);
+    audio_stops++; audio_on = 0;
+}
+static unsigned char __fastcall fake_sa_query(void *object, void *unused) {
+    assert((DWORD)object == 0x8CB6F8);
+    return audio_on;
+}
+
+static void test_radio(void) {
+    DWORD game, health, vehicle;
+    for (game = 1; game <= 3; game++) {
+        GTWInput.game = game;
+        ZeroMemory(fake_music, sizeof(fake_music));
+        ZeroMemory(fake_ped, sizeof(fake_ped));
+        fake_menu = fake_pause = fake_disabled = 0;
+        fake_player = (DWORD)fake_ped;
+        player = (DWORD)&fake_player;
+        menu = (DWORD)&fake_menu; menu_offset = 0;
+        pause_a = pause_b = (DWORD)&fake_pause;
+        disabled = (DWORD)&fake_disabled;
+        music = (DWORD)fake_music;
+        music_mode = music + 2;
+        music_upcoming = game == 2 ? music + 3 : 0;
+        fake_music[0] = 1;
+        *(BYTE *)music_mode = 1;
+        if (music_upcoming) *(BYTE *)music_upcoming = 1;
+        change_music = (DWORD)fake_mode;
+        play_music = (DWORD)fake_play;
+        stop_music = (DWORD)fake_stop;
+        sa_radio_start = (DWORD)fake_sa_start;
+        sa_radio_stop = (DWORD)fake_sa_stop;
+        sa_radio_query = (DWORD)fake_sa_query;
+        sa_radio_pause = (DWORD)fake_pause_check;
+        sa_frequency = (DWORD)fake_frequency;
+        health = game == 1 ? 0x540 : game == 2 ? 0x354 : 0x2C0;
+        vehicle = game == 1 ? 0x46D : game == 2 ? 0x3AC : 0x314;
+        *(float *)(fake_ped + health) = 100;
+        radio_owned = audio_starts = audio_stops = audio_on = 0;
+        GTWRadio.ready = 1;
+        GTWRadio.enabled = 0;
+        GTWRadio.heartbeat = GetTickCount();
+        GTWRadio.station = 0;
+        radio_update();
+        assert(!audio_starts);
+        GTWRadio.enabled = 1;
+        radio_update(); radio_update();
+        assert(audio_starts == 1 && radio_owned && GTWRadio.playing);
+        assert(audio_station == (game == 1 ? 1 : 0));
+        if (game == 1) {
+            audio_pauses = audio_frequencies = 0;
+            *(WORD *)(fake_music + 0x64) = 37;
+            fake_music[5] = 1;
+            radio_check_pause(fake_music, 0);
+            assert(audio_frequencies == 1 && !audio_pauses && !fake_music[5]);
+            fake_pause = 1;
+            radio_check_pause(fake_music, 0);
+            assert(audio_frequencies == 1 && audio_pauses == 1);
+            fake_pause = 0;
+            radio_check_pause(fake_music, 0);
+            assert(audio_frequencies == 2 && audio_pauses == 1);
+            GTWRadio.heartbeat -= 2000;
+            radio_check_pause(fake_music, 0);
+            assert(audio_frequencies == 2 && audio_pauses == 2);
+            GTWRadio.heartbeat = GetTickCount();
+        }
+        GTWRadio.station = 4;
+        radio_update(); radio_update();
+        assert(audio_starts == 2 && audio_station == (game == 1 ? 5 : 4));
+        fake_pause = 1;
+        radio_update();
+        assert(audio_starts == 2 && !audio_stops);
+        fake_pause = 0;
+        GTWRadio.heartbeat -= 2000;
+        radio_update(); radio_update();
+        assert(audio_stops == 1 && !radio_owned && !GTWRadio.playing);
+        GTWRadio.heartbeat = GetTickCount();
+        radio_update();
+        assert(audio_starts == 3);
+        fake_ped[vehicle] = 1;
+        radio_update();
+        assert(audio_stops == 2 && !GTWRadio.playing);
+        fake_ped[vehicle] = 0;
+        radio_update();
+        *(float *)(fake_ped + health) = 0;
+        radio_update();
+        assert(audio_stops == 3);
+        *(float *)(fake_ped + health) = 100;
+        radio_update();
+        GTWRadio.enabled = 0;
+        radio_update();
+        assert(audio_stops == 4);
+        if (game != 1) {
+            *(BYTE *)music_mode = 2;
+            GTWRadio.enabled = 1;
+            radio_update();
+            assert(!radio_owned && !GTWRadio.playing && *(BYTE *)music_mode == 2);
+        }
+    }
+    puts("Native on-foot radio ABI, switching, lease and ownership checks passed.");
+}
+
 static void test_mouse_pulses_do_not_repeat_or_accumulate(void) {
     int rates[] = {30, 60, 144};
     int r, frame;
@@ -98,6 +233,7 @@ static void setup(DWORD game) {
 }
 
 int main(void) {
+    test_radio();
     test_mouse_pulses_do_not_repeat_or_accumulate();
     test_early_display_query();
     DWORD game;

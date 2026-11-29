@@ -133,6 +133,95 @@ static int playable(void) {
     return ped >= 0x10000 && ped < 0x80000000;
 }
 
+/* On-foot audio runs on this same game thread. The classic games use their
+   looping frontend audio path; only the MUSIC mode changes, never gameplay.
+   Layouts/ABIs: plugin-sdk III cMusicManager (1.1), VC cDMAudio and reVC
+   cMusicManager; gta-reversed SA CAERadioTrackManager. TinyCC fastcall puts
+   the object in ECX and an unused dummy in EDX, matching the thiscall ABI. */
+typedef struct {
+    DWORD protocol, game, ready;
+    volatile DWORD enabled, heartbeat, station, playing, frames;
+} RadioState;
+typedef char RadioSizeMustBe32[sizeof(RadioState) == 32 ? 1 : -1];
+__declspec(dllexport) RadioState GTWRadio = {1};
+typedef void (__fastcall *Audio0)(void *, void *);
+typedef void (__fastcall *Audio1)(void *, void *, DWORD);
+typedef void (__fastcall *Audio2)(void *, void *, DWORD, DWORD);
+typedef void (__fastcall *AudioSA)(void *, void *, int, int, float, int);
+typedef unsigned char (__fastcall *AudioQuery)(void *, void *);
+typedef void (__fastcall *AudioFrequency)(void *, void *, int, int, float);
+static DWORD radio_owned, radio_station;
+static DWORD music, music_mode, music_upcoming, change_music, play_music, stop_music;
+static DWORD sa_radio_start = 0x4EB3C0, sa_radio_stop = 0x4E9820, sa_radio_query = 0x4E8350;
+static DWORD sa_radio_pause = 0x4EA590, sa_frequency = 0x4D8960, sa_hardware = 0xB5F8B8;
+
+static int radio_allowed(void) {
+    DWORD ped = *(DWORD *)player;
+    if (!GTWRadio.enabled || GetTickCount() - GTWRadio.heartbeat >= 1500 || !playable()) return 0;
+    if (GTWInput.game == 1)
+        return *(float *)(ped + 0x540) > 0 && !(*(BYTE *)(ped + 0x46D) & 1);
+    if (GTWInput.game == 2)
+        return *(float *)(ped + 0x354) > 0 && !*(BYTE *)(ped + 0x3AC);
+    return *(float *)(ped + 0x2C0) > 0 && !*(BYTE *)(ped + 0x314);
+}
+
+static void __fastcall radio_check_pause(void *object, void *unused) {
+    /* SA's normal CheckForPause also STOPS radio whenever no vehicle exists.
+       While we own an on-foot lease, preserve its normal unpaused frequency
+       instead. Menus, expired leases and ordinary vehicle radio use the game. */
+    if (radio_owned && radio_allowed()) {
+        BYTE *manager = (BYTE *)object;
+        manager[5] = 0;
+        ((AudioFrequency)sa_frequency)((void *)sa_hardware, 0, *(WORD *)(manager + 0x64), 0, 1.0f);
+    } else {
+        ((Audio0)sa_radio_pause)(object, 0);
+    }
+}
+
+static void radio_stop(void) {
+    if (!radio_owned) return;
+    if (GTWInput.game == 1) {
+        ((Audio2)sa_radio_stop)((void *)0x8CB6F8, 0, 0, 0);
+    } else if (*(BYTE *)music_mode == 0) {
+        /* A cutscene or the game may have taken audio ownership meanwhile. */
+        ((Audio0)stop_music)((void *)music, 0);
+        ((Audio1)change_music)((void *)music, 0, 1);
+    } else if (GTWInput.game == 2 && *(BYTE *)music_upcoming == 0) {
+        ((Audio1)change_music)((void *)music, 0, 1);
+    }
+    radio_owned = GTWRadio.playing = 0;
+}
+
+static void radio_update(void) {
+    DWORD station, limit = GTWInput.game == 1 ? 11 : 9;
+    if (!GTWRadio.ready || !playable()) return;
+    station = GTWRadio.station;
+    if (!radio_allowed() || station >= limit) { radio_stop(); return; }
+    if (GTWInput.game == 1) {
+        if (!radio_owned || station != radio_station
+                || !((AudioQuery)sa_radio_query)((void *)0x8CB6F8, 0)) {
+            ((AudioSA)sa_radio_start)((void *)0x8CB6F8, 0, station + 1, 0, 0.0f, 0);
+        }
+    } else {
+        /* Do not take over cutscenes or an uninitialised audio manager. */
+        if (!*(BYTE *)music || *(BYTE *)(music + 1)
+                || *(BYTE *)music_mode > 1
+                || (music_upcoming && *(BYTE *)music_upcoming > 1)) {
+            radio_owned = GTWRadio.playing = 0;
+            return;
+        }
+        if (!radio_owned || station != radio_station
+                || (*(BYTE *)music_mode == 1
+                    && (!music_upcoming || *(BYTE *)music_upcoming == 1))) {
+            ((Audio1)change_music)((void *)music, 0, 0);
+            ((Audio2)play_music)((void *)music, 0, station, 1);
+        }
+    }
+    radio_owned = GTWRadio.playing = 1;
+    radio_station = station;
+    GTWRadio.frames++;
+}
+
 static void __cdecl update(void) {
     DWORD bits, x, y, foreground_pid = 0;
     LONG dx, dy;
@@ -142,6 +231,7 @@ static void __cdecl update(void) {
     ((void (__cdecl *)(void))update_pads)();
     GTWInput.frames++;
     terrain_update(playable());
+    radio_update();
     x = GTWInput.mouse_x;
     y = GTWInput.mouse_y;
     dx = (LONG)(x - last_x);
@@ -237,11 +327,24 @@ static int install(void) {
     }
     if (GTWInput.game == 1 && (*(BYTE *)0x53F316 != 0xE8
             || 0x53F31B + *(DWORD *)0x53F317 != 0x745CA0)) return 0;
+    if (GTWInput.game == 1 && (*(BYTE *)0x4EBE90 != 0xE8
+            || 0x4EBE95 + *(DWORD *)0x4EBE91 != sa_radio_pause)) return 0;
     terrain_init(GTWInput.game);
+    if (GTWInput.game == 3) {
+        music = 0x8F3A18; music_mode = music + 2;
+        change_music = 0x57D660; play_music = 0x57E630; stop_music = 0x57E720;
+    } else if (GTWInput.game == 2) {
+        /* VC 1.0 addresses also verified against the checksum-pinned executable. */
+        music = 0x980038; music_mode = music + 0x398D; music_upcoming = music + 0x398C;
+        change_music = 0x5FC540; play_music = 0x5FA5B0; stop_music = 0x5FA590;
+    }
+    GTWRadio.game = GTWInput.game;
+    GTWRadio.ready = 1;
     for (i = 0; i < count; i++) {
         if (!redirect_call(calls[i], (DWORD)update)) return 0;
     }
     if (GTWInput.game == 1 && !redirect_call(0x53F316, (DWORD)display_exclusive)) return 0;
+    if (GTWInput.game == 1 && !redirect_call(0x4EBE90, (DWORD)radio_check_pause)) return 0;
     return 1;
 }
 

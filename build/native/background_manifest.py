@@ -35,6 +35,8 @@ def main():
     rva = next(s.address for s in pe.DIRECTORY_ENTRY_EXPORT.symbols if s.name in (b"GTWInput", b"_GTWInput"))
     terrain_rva = next(s.address for s in pe.DIRECTORY_ENTRY_EXPORT.symbols
                        if s.name in (b"GTWTerrain", b"_GTWTerrain"))
+    radio_rva = next(s.address for s in pe.DIRECTORY_ENTRY_EXPORT.symbols
+                     if s.name in (b"GTWRadio", b"_GTWRadio"))
     data = bridge.read_bytes()
     # A bridge rebuild changes the complete package fingerprint. Keep the exact
     # previous definition so normal repair can carry original backups forward.
@@ -53,7 +55,7 @@ def main():
                              'files': {entry['path']: entry['sha256'] for entry in previous['files']}})
             write(path, base)
     write(NATIVE / "background.json", {"format": 1, "protocol": 1, "sha256": digest(data),
-                                      "state_rva": rva, "terrain_rva": terrain_rva})
+                                      "state_rva": rva, "terrain_rva": terrain_rva, "radio_rva": radio_rva})
     archive_path = ROOT / "runtime/windowed-mode.zip"
     lock_path = ROOT / "build/native/windowed-mode.lock.json"
     lock = json.loads(lock_path.read_text(encoding="utf-8"))

@@ -18,6 +18,7 @@ from core.config import load_parameters, twitch_settings
 from core.files import StateStore, write_state
 from core.runtime import WalkerControl, chat_ready, configure_logging
 from games import ACTIVE_GAMES, ROOT, get_game
+from streaming.obs import poster_message
 
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,12 @@ STREAM_TAGS = [
 ]
 POLL_INTERVAL = 30
 REFRESH_INTERVAL = 300
+
+
+class TwitchRateLimit(RuntimeError):
+    def __init__(self, retry_after):
+        self.retry_after = retry_after
+        super().__init__(f'Twitch rate limit; retrying in {retry_after} seconds.')
 
 
 def offline_title(schedule, now=None):
@@ -66,6 +73,13 @@ class StreamMetadata:
             headers={"Client-ID": self.params["CLIENT_ID"],
                      "Authorization": f"Bearer {access}"}, timeout=20, **kwargs,
         )
+        if response.status_code == 429:
+            try:
+                delay = max(30, float(response.headers.get('Retry-After', 60)),
+                            float(response.headers.get('Ratelimit-Reset', 0)) - time.time())
+            except (ValueError, TypeError):
+                delay = 60
+            raise TwitchRateLimit(int(min(900, delay)) + 1)
         expected = 204 if method == 'DELETE' or (method == 'PATCH' and endpoint == 'channels') else 200
         if response.status_code != expected and response.status_code not in allow_status:
             # Never log HTTP response bodies or request URLs containing credentials.
@@ -75,10 +89,13 @@ class StreamMetadata:
     def update(self, state, now=None, schedule=None):
         explicit = schedule is not None
         schedule = read_schedule(self.schedule_record) if schedule is None else schedule
-        if schedule.get('phase') == 'overnight' and not explicit and not schedule.get('transition'):
+        if schedule.get('phase') in ('break', 'overnight') and not explicit and not schedule.get('transition'):
             return False  # Keep the title already published when the last stream ended.
         schedule = schedule.get('transition', schedule)
-        if schedule.get('phase') and (schedule['phase'] != 'live' or schedule.get('ending')):
+        if schedule.get('phase') in ('starting', 'ending'):
+            phase = 'waiting' if schedule.get('waiting_for_capture') else schedule['phase']
+            title = poster_message(phase, schedule['next_start_at'], time.time())
+        elif schedule.get('phase') and (schedule['phase'] != 'live' or schedule.get('ending')):
             title = offline_title(schedule)
         else:
             if not chat_ready(state):
@@ -260,6 +277,7 @@ class TwitchBot(commands.Bot):
             try:
                 schedule = read_schedule(self.chat.schedule_record)
                 phase = (schedule.get('phase'), schedule.get('ending', False), schedule.get('game'),
+                         schedule.get('waiting_for_capture', False),
                          (schedule.get('transition') or {}).get('phase'))
                 if phase != self.last_schedule_phase:
                     self.next_metadata_poll = 0
@@ -288,8 +306,13 @@ class TwitchBot(commands.Bot):
                     state = self.chat.ready_state()
                     if state is not None or schedule.get('phase'):
                         await asyncio.to_thread(self.metadata.update, state or {})
-                except (OSError, ValueError, KeyError, RuntimeError, requests.RequestException):
-                    logger.error("Twitch metadata update failed; retrying in 30 seconds.")
+                except TwitchRateLimit as error:
+                    self.next_metadata_poll = now + error.retry_after
+                    logger.warning('%s', error)
+                except (OSError, ValueError, KeyError, RuntimeError, requests.RequestException) as error:
+                    self.next_metadata_poll = now + POLL_INTERVAL
+                    detail = str(error) if isinstance(error, RuntimeError) else type(error).__name__
+                    logger.error('Twitch metadata update failed (%s); retrying in 30 seconds.', detail)
             await asyncio.sleep(1)
 
     async def event_error(self, error, *args, **kwargs):

@@ -72,6 +72,51 @@ class ChatFixture(StateTestCase):
 class ChatProtocolContract:
     """Game identity, capability discovery, and session isolation for each adapter."""
 
+    def test_radio_actions_wait_twenty_seconds_and_only_apply_passed_votes(self):
+        for action in ('on', 'off', 'next', 'prev', 'random'):
+            with self.subTest(action=action):
+                before = self.control()
+                self.command('radio ' + action)
+                self.assertEqual(self.control(), before)
+                self.assertEqual(self.timer.call_args.args[0], 20)
+                self.command('radio off')
+                self.assertIn('Vote already in progress', self.client.get('/chat').json['messages'][-1])
+                finish = self.timer.call_args.args[1]
+                finish()
+                request = self.control()['radio']
+                self.assertEqual(request['action'], action)
+                self.assertEqual(request['session'], 'session-a')
+                finish()
+                self.assertEqual(self.control()['radio'], request)
+                self.client.get('/chat')  # Deliver results before the next vote.
+        before = self.control()
+        self.command('radio off')
+        self.app.test_client().get('/cmd/no')
+        self.timer.call_args.args[1]()
+        self.assertEqual(self.control(), before)  # A tied vote fails.
+
+    def test_radio_rejects_invalid_arguments_and_unavailable_bridge(self):
+        for suffix in ('', 'shuffle', 'on off', 'next 2'):
+            self.command('radio ' + suffix)
+        self.timer.assert_not_called()
+        self.assertEqual(self.control(), self.settings)
+        self.command('more')
+        self.assertIn('!radio', self.client.get('/chat').json['messages'][-1])
+        self.state['capabilities']['radio'] = False
+        self.write('state', self.state)
+        self.command('radio on')
+        self.assertIn('not available', self.client.get('/chat').json['messages'][-1])
+        self.timer.assert_not_called()
+
+    def test_radio_vote_cannot_apply_to_a_replacement_game_session(self):
+        self.command('radio random')
+        self.state['session'] = 'replacement'
+        self.write('state', self.state)
+        self.timer.call_args.args[1]()
+        self.assertEqual(self.control(), self.settings)
+        self.assertTrue(any('game session changed' in message
+                            for message in self.client.get('/chat').json['messages']))
+
     def test_explore_directions_are_silent_and_preserve_autowalk(self):
         for walking in (False, True):
             settings = dict(self.control(), mode='explore', walking=walking)

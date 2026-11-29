@@ -187,13 +187,28 @@ class ManagedGames:
             write_state(path, dict(settings, walking=enabled))
 
     def close(self):
-        """Park the game between broadcasts; its process and controller stay alive."""
-        self.walking(False)
+        """Close this game at its scheduled session end, as requested by the user."""
+        if self.active is None:
+            return
+        control = self.active
+        pid = control.snapshot()['pid']
+        process = psutil.Process(pid)
+        if Path(process.exe()) != control.game.install_dir / control.game.executable:
+            raise RuntimeError('The scheduled game process has changed; refusing to close it.')
+        path = control.state_dir / 'control'
+        write_state(path, dict(read_state(path), walking=False, quit=True))
+        # Let the controller release inputs and save before closing this game.
+        time.sleep(1)
+        try:
+            process.terminate()
+            process.wait(timeout=10)
+        except psutil.NoSuchProcess:
+            pass
         self.active = None
 
 
 def poll_live_game(control, now, unavailable_since=None):
-    """A short controller handoff does not interrupt the broadcast's clock."""
+    """An unavailable controller pauses the session immediately for recovery."""
     try:
         state = control.snapshot()
         if chat_ready(state):
@@ -202,12 +217,21 @@ def poll_live_game(control, now, unavailable_since=None):
             return state, None
     except RuntimeError:
         state = {}
-    if unavailable_since is None:
-        unavailable_since = now
-        logger.warning('Waiting up to 120 seconds for the controller; stream countdown continues.')
-    if now - unavailable_since >= 120:
-        raise RuntimeError('The scheduled controller has been unavailable for 120 seconds')
-    return state, unavailable_since
+    raise RuntimeError('The game controller is unavailable; retrying after a beat')
+
+
+def recover_session(schedule, games, obs, reason, now):
+    try:
+        games.walking(False)
+    except (RuntimeError, FileNotFoundError):
+        pass
+    schedule.retry(now, reason)
+    if obs is not None:
+        try:
+            obs.show_poster(schedule.data['game'], 'starting', schedule.data['next_start_at'])
+            obs.start_stream()
+        except Exception:
+            logger.error('Waiting for OBS to reconnect; session time is preserved.')
 
 
 def run_session(params, parameters_path, game, mode='prod'):
@@ -219,8 +243,10 @@ def run_session(params, parameters_path, game, mode='prod'):
     with process_mutex('Local\\GrandTheftWalkManager', 'A managed session is already running.'):
         try:
             previous = read_state(ROOT / 'runtime' / f'schedule-{mode}')
-            resume_live = (mode == 'prod' and previous['phase'] == 'live' and previous.get('obs_managed')
-                           and previous['deadline'] > time.time() and game in (None, previous['game']))
+            resume_live = (mode == 'prod' and previous['phase'] in ('live', 'starting', 'ending')
+                           and previous.get('obs_managed')
+                           and (previous['phase'] != 'live' or previous['deadline'] > time.time())
+                           and game in (None, previous['game']))
         except (OSError, ValueError, KeyError, RuntimeError):
             resume_live = False
         schedule = BroadcastSchedule(params, mode, game, resume_live=resume_live)
@@ -231,7 +257,6 @@ def run_session(params, parameters_path, game, mode='prod'):
         future, published, retry_at = None, None, 0
         live_started = None
         controller_unavailable_since = None
-        ending_update = None
         service_retry_at = {}
 
         def publish_offline(game, earliest, *, ending=False):
@@ -253,8 +278,10 @@ def run_session(params, parameters_path, game, mode='prod'):
                                recover_owned=schedule.data.get('obs_managed', False)))
                 obs.prepare(schedule.data['game'])
                 if resume_live and obs.started_stream:
-                    games.active = WalkerControl(game=schedule.data['game'])
-                    live_started = time.monotonic() - max(0, time.time() - schedule.data['started_at'])
+                    if schedule.data['phase'] == 'live' or schedule.data.get('waiting_for_capture'):
+                        games.active = WalkerControl(game=schedule.data['game'])
+                    if schedule.data['phase'] == 'live':
+                        live_started = time.monotonic() - max(0, time.time() - schedule.data['started_at'])
                 elif obs.started_stream:
                     obs.stop_stream()
                     schedule.data['obs_managed'] = False
@@ -315,12 +342,8 @@ def run_session(params, parameters_path, game, mode='prod'):
                 for index, service in enumerate(services):
                     if service.poll() is not None and now >= service_retry_at.get(index, 0):
                         if schedule.data['phase'] in ('live', 'starting', 'ending'):
-                            publish_offline(schedule.data['game'], now + schedule.BREAK_SECONDS)
-                            if obs is not None:
-                                obs.stop_stream()
-                            games.walking(False)
-                            schedule.data['obs_managed'] = False
-                            schedule.interrupt(now)
+                            if schedule.data['phase'] != 'ending':
+                                recover_session(schedule, games, obs, 'Reconnecting chat/status service', now)
                         logger.error('Restarting a disconnected chat/status service.')
                         # Service readiness is checked again before the next broadcast.
                         ready_index = service.args.index('--ready-record') + 1
@@ -345,24 +368,22 @@ def run_session(params, parameters_path, game, mode='prod'):
                             status = obs.client.get_stream_status()
                             if not status.output_active or getattr(status, 'output_reconnecting', False):
                                 raise RuntimeError('Broadcast connection was interrupted')
+                            if not obs.capture_ready(schedule.data['game']):
+                                raise RuntimeError('Game capture is unavailable')
+                        duration = schedule.data.get('session_seconds', schedule.LIVE_SECONDS)
                         cutoff = schedule.window(schedule.data['started_at'])[1]
-                        if min(cutoff - now, schedule.LIVE_SECONDS - (monotonic - live_started)) <= 5:
-                            if not schedule.data.get('ending'):
-                                schedule.data['ending'] = True
-                                ending_update = publish_offline(schedule.data['next_game'],
-                                    schedule.data['deadline'] + schedule.BREAK_SECONDS, ending=True)
-                        if now >= cutoff or monotonic - live_started >= schedule.LIVE_SECONDS:
-                            if ending_update is not None and ending_update.done():
-                                try:
-                                    ending_update.result()
-                                except Exception:
-                                    logger.error('Twitch title update failed; chat will retry while offline.')
-                            games.close()
-                            if now >= schedule.data['deadline'] or monotonic - live_started >= schedule.LIVE_SECONDS:
+                        if now >= cutoff or monotonic - live_started >= duration:
+                            if now >= schedule.data['deadline'] or monotonic - live_started >= duration:
+                                games.walking(False)
                                 schedule.ending(time.time())
                                 if obs is not None:
                                     obs.show_poster(schedule.data['game'], 'ending', schedule.data['next_start_at'])
+                                    worker.submit(metadata.update, {}, schedule=dict(schedule.data))
+                                games.close()
+                                # Both the break and closing duration start when GTA has closed.
+                                schedule.ending(time.time())
                             else:
+                                games.walking(False)
                                 if obs is not None:
                                     obs.stop_stream()
                                 schedule.data['obs_managed'] = False
@@ -376,8 +397,28 @@ def run_session(params, parameters_path, game, mode='prod'):
                     elif schedule.data['phase'] == 'starting':
                         if obs is not None and not obs.client.get_stream_status().output_active:
                             raise RuntimeError('Broadcast connection was interrupted during the opening poster')
-                        if now >= schedule.data['next_start_at']:
-                            if schedule.start(now):
+                        if now >= max(schedule.data['next_start_at'], schedule.data.get('retry_at', 0)):
+                            if not schedule.data.get('waiting_for_capture'):
+                                schedule.data['waiting_for_capture'] = True
+                                schedule.save()
+                                if obs is not None:
+                                    obs.show_game(schedule.data['game'])
+                                games.prepare(schedule.data['game'])
+                            try:
+                                ready = chat_ready(games.active.snapshot())
+                            except RuntimeError:
+                                ready = False
+                            if obs is not None:
+                                ready = ready and obs.capture_ready(schedule.data['game'])
+                            if not ready:
+                                if obs is not None:
+                                    obs.update_poster_text(schedule.data['game'], 'waiting')
+                                if time.time() - schedule.data.get('updated', 0) >= 10:
+                                    schedule.save()
+                                last_poll = time.monotonic()
+                                time.sleep(.5)
+                                continue
+                            if schedule.start(time.time()):
                                 if obs is not None:
                                     obs.show_game(schedule.data['game'])
                                 live_started = time.monotonic()
@@ -395,15 +436,14 @@ def run_session(params, parameters_path, game, mode='prod'):
                                              for service in services)
                         if now >= schedule.data['next_start_at'] - schedule.poster_seconds and services_ready:
                             schedule.preparing(now)
-                            state = games.prepare(schedule.data['game'])
                             if obs is not None:
-                                obs.select_game(schedule.data['game'])
                                 metadata.game = schedule.data['game']
                                 metadata.category = CATEGORIES[metadata.game]
                                 metadata.game_id = metadata.last_title = None
-                                live_rotation = dict(schedule.data, phase='live', deadline=time.time() + schedule.LIVE_SECONDS)
-                                live_rotation.pop('transition', None)
-                                metadata.update(state, schedule=live_rotation)
+                                opening_rotation = dict(schedule.data, phase='starting',
+                                    next_start_at=max(schedule.data['next_start_at'], time.time() + schedule.poster_seconds))
+                                opening_rotation.pop('transition', None)
+                                metadata.update({}, schedule=opening_rotation)
                             if schedule.fit(time.time() + schedule.poster_seconds) <= time.time() + schedule.poster_seconds:
                                 if obs is not None:
                                     obs.show_poster(schedule.data['game'], 'starting',
@@ -413,20 +453,20 @@ def run_session(params, parameters_path, game, mode='prod'):
                                     obs.start_stream()
                                 # Use the same deadline for the opening duration and its countdown.
                                 schedule.starting(time.time())
+                                logger.info("Opening poster live for %s minutes; GTA launches when the countdown reaches zero.",
+                                            schedule.poster_seconds / 60)
+                                logger.info("Opening poster live for %s minutes; GTA launches when the countdown reaches zero.",
+                                            schedule.poster_seconds / 60)
                                 if obs is not None:
                                     obs.update_poster_text(schedule.data['game'], 'starting', schedule.data['next_start_at'])
                             else:
                                 schedule.data['deadline'] = schedule.fit(time.time() + schedule.poster_seconds)
                                 schedule.refresh(time.time())
                 except Exception as error:
-                    publish_offline(schedule.data['game'], time.time() + schedule.BREAK_SECONDS)
-                    if obs is not None:
-                        obs.stop_stream()
-                    schedule.data['obs_managed'] = False
-                    games.walking(False)
                     reason = str(error) if isinstance(error, (RuntimeError, ValueError)) else type(error).__name__
-                    logger.error('Session interrupted: %s. A full retry follows the break.', reason)
-                    schedule.interrupt(time.time(), reason)
+                    logger.error('Session interrupted: %s. Retrying in five seconds with time preserved.', reason)
+                    if schedule.data['phase'] != 'ending':
+                        recover_session(schedule, games, obs, reason, time.time())
                 if time.time() - schedule.data.get('updated', 0) >= 10:
                     schedule.save()
                 last_poll = time.monotonic()
@@ -498,6 +538,9 @@ class OBS:
                 if not settings.get('recover_owned'):
                     raise RuntimeError('OBS is already broadcasting. Start scheduling after the existing broadcast ends.')
                 self.started_stream = True
+                # An owned live broadcast already has the right scene and text.
+                # Refreshing its sources here would clear an on-air countdown.
+                return
             logger.info("Reusing the live OBS stream; keeping its profile and scene collection.")
         else:
             if settings.get("profile"):
@@ -532,6 +575,17 @@ class OBS:
             self.client.set_current_program_scene(scene)
         self.client.set_input_settings(f'GTW Status - {game}', {'text': ''}, True)
         self.poster_text.pop(game, None)
+
+    def capture_ready(self, game):
+        scene = self.settings.get('scenes', {}).get(game)
+        if not scene:
+            return False
+        for item in self.client.get_scene_item_list(scene).scene_items:
+            if item.get('sceneItemEnabled') and 'capture' in (item.get('inputKind') or ''):
+                transform = item.get('sceneItemTransform', {})
+                if transform.get('sourceWidth', 0) > 0 and transform.get('sourceHeight', 0) > 0:
+                    return True
+        return False
 
     def start_stream(self):
         # OBS may already be live, including a stream started during game startup.

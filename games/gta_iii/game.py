@@ -21,7 +21,7 @@ from games import Capabilities
 
 
 CAPABILITIES = Capabilities(protection=True, peaceful=True, unlock_map=True, walk_binding=True,
-    walking_pace=True, first_person=True, respawn=True, jump=True, autosave=True, view=True, hide_hud=True)
+    walking_pace=True, first_person=True, respawn=True, jump=True, autosave=True, view=True, hide_hud=True, radio=True)
 WALK_KEYS = {"forward": "w", "back": "s"}
 # FirstPersonIII applies native mouse X in 0.1-degree increments. Keep the
 # shared turn limit near 24 degrees/second, with matching view nudges.

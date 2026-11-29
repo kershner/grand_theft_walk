@@ -15,7 +15,7 @@ from games import Capabilities
 
 CAPABILITIES = Capabilities(
     protection=True, peaceful=True, unlock_map=True, walk_binding=True,
-    walking_pace=True, first_person=True, respawn=True, jump=True, ledge_drop=True, autosave=True, view=True,
+    walking_pace=True, first_person=True, respawn=True, jump=True, ledge_drop=True, autosave=True, view=True, radio=True,
 )
 
 logger = logging.getLogger(__name__)

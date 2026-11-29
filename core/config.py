@@ -97,7 +97,7 @@ class BroadcastSchedule:
         if game is not None and game != self.data['game']:
             self.data.update(game=game, slot_id=uuid.uuid4().hex)
         # No partially completed broadcasts survive an app restart.
-        if resume_live and self.data['phase'] == 'live':
+        if resume_live and self.data['phase'] in ('live', 'starting', 'ending'):
             self.save()
         elif self.data['phase'] in ('live', 'preparing', 'starting', 'ending'):
             self.interrupt(now, 'Retrying the interrupted broadcast in full', wait=False)
@@ -121,10 +121,10 @@ class BroadcastSchedule:
         return opening.timestamp(), cutoff.timestamp()
 
     @classmethod
-    def fit(cls, earliest):
+    def fit(cls, earliest, seconds=None):
         opening, cutoff = cls.window(earliest)
         candidate = max(earliest, opening)
-        if candidate + cls.LIVE_SECONDS > cutoff:
+        if candidate + (cls.LIVE_SECONDS if seconds is None else seconds) > cutoff:
             tomorrow = datetime.fromtimestamp(earliest, cls.ZONE).date() + timedelta(days=1)
             return datetime.combine(tomorrow, clock_time(9), cls.ZONE).timestamp()
         return candidate
@@ -152,6 +152,7 @@ class BroadcastSchedule:
     def starting(self, now):
         start = self.fit(max(self.data['next_start_at'], now + self.poster_seconds))
         self.data.update(phase='starting', deadline=start, next_start_at=start)
+        self.data.pop('waiting_for_capture', None)
         self.save()
 
     def ending(self, now):
@@ -160,18 +161,32 @@ class BroadcastSchedule:
         self.save()
 
     def start(self, now):
-        if self.fit(now) > now:
+        duration = self.data.get('resume_seconds', self.LIVE_SECONDS)
+        if self.fit(now, duration) > now:
             self.data['phase'] = 'break'
             self.refresh(now)
             return False
-        self.data.update(phase='live', started_at=now, deadline=now + self.LIVE_SECONDS,
+        self.data.update(phase='live', started_at=now, deadline=now + duration, session_seconds=duration,
                          next_game=self.games[(self.games.index(self.data['game']) + 1) % len(self.games)],
-                         next_start_at=self.fit(now + self.LIVE_SECONDS + self.BREAK_SECONDS))
+                         next_start_at=self.fit(now + duration + self.BREAK_SECONDS))
+        self.data.pop('resume_seconds', None)
+        self.data.pop('retry_at', None)
         self.data.pop('reason', None)
+        self.data.pop('waiting_for_capture', None)
         self.data.pop('ending', None)
         self.data.pop('transition', None)
         self.save()
         return True
+
+    def retry(self, now, reason):
+        """Pause the game clock and retry after a beat without repeating the countdown."""
+        if self.data['phase'] == 'live':
+            self.data['resume_seconds'] = max(0, self.data['deadline'] - now)
+        self.data.update(phase='starting', next_start_at=now, deadline=now,
+                         retry_at=now + 5, reason=reason, waiting_for_capture=False)
+        self.data.pop('transition', None)
+        self.data.pop('ending', None)
+        self.save()
 
     def finish(self, now):
         end = self.data.pop('session_ended_at', now)

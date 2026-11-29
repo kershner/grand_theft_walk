@@ -1,0 +1,98 @@
+"""On-foot native radio selection and a leased game-thread audio mailbox."""
+
+import logging
+import random
+import struct
+import time
+
+from core.controls import can_control
+from core.runtime import request_expired
+from core.winmemory import k32, module_export
+
+
+logger = logging.getLogger(__name__)
+RANDOM_INTERVAL_SECONDS = 5 * 60  # Change this to set the random station interval.
+# Built-in broadcast stations only: exclude emergency, user tracks, and silence.
+STATIONS = {
+    'gta_iii': ('Head Radio', 'Double Clef FM', 'Jah Radio', 'Rise FM', 'Lips 106',
+                'Game Radio FM', 'MSX FM', 'Flashback FM', 'Chatterbox FM'),
+    'vice_city': ('Wildstyle', 'Flash FM', 'K-Chat', 'Fever 105', 'V-Rock',
+                  'VCPR', 'Radio Espantoso', 'Emotion 98.3', 'Wave 103'),
+    'san_andreas': ('Playback FM', 'K-Rose', 'K-DST', 'Bounce FM', 'SF-UR',
+                    'Radio Los Santos', 'Radio X', 'CSR 103.9', 'K-Jah West',
+                    'Master Sounds 98.3', 'WCTR'),
+}
+
+
+class Radio:
+    def __init__(self, memory, session):
+        self.mem, self.session = memory, session
+        self.stations = STATIONS[memory.profile.id]
+        self.address = None
+        self.station = 0
+        self.on = False
+        self.playing = False
+        self.last_request = None
+        self.random_mode = False
+        self.next_random_at = None
+        self.reason = 'Radio bridge unavailable; repair and launch the game when convenient.'
+        try:
+            module = memory.module('GTW.BackgroundInput.asi')
+            if not module:
+                return
+            address = module_export(memory, module, 'GTWRadio', 32)
+            protocol, game, ready = memory.unpack(address, '3I')
+            expected = {'san_andreas': 1, 'vice_city': 2, 'gta_iii': 3}[memory.profile.id]
+            if (protocol, game, ready) != (1, expected, 1):
+                raise ValueError('Radio bridge did not match this game')
+            self.address = address
+            self.reason = ''
+            # A newly attached controller starts silent, even if its predecessor
+            # left a live lease. Never inherit a previous session's command.
+            self.mem.write(address + 12, bytes(4))
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
+            logger.warning('Radio unavailable: %s', error)
+
+    @property
+    def enabled(self):
+        return self.address is not None
+
+    def tick(self, request, state, *, saving=False, now=None):
+        if not self.enabled:
+            return
+        now = time.monotonic() if now is None else now
+        if isinstance(request, dict) and request.get('id') != self.last_request:
+            self.last_request = request.get('id')
+            if request.get('session') == self.session and not request_expired(request):
+                action = request.get('action')
+                if action == 'random':
+                    self.station = random.randrange(len(self.stations))
+                    self.on = self.random_mode = True
+                    self.next_random_at = now + RANDOM_INTERVAL_SECONDS
+                elif action in ('next', 'prev'):
+                    self.station = (self.station + (1 if action == 'next' else -1)) % len(self.stations)
+                    self.on = True
+                elif action in ('on', 'off'):
+                    self.on = action == 'on'
+                if action in ('on', 'off', 'next', 'prev'):
+                    self.random_mode = False
+                    self.next_random_at = None
+        active = self.on and can_control(state) and not state.get('in_vehicle') and not saving
+        if active and self.random_mode and now >= self.next_random_at:
+            # Draw from all OTHER stations, so every scheduled switch changes it.
+            self.station = (self.station + random.randrange(1, len(self.stations))) % len(self.stations)
+            self.next_random_at = now + RANDOM_INTERVAL_SECONDS
+        # Publish parameters before enabling. The native side checks the lease
+        # every frame and stops playback if this controller disappears.
+        self.mem.write(self.address + 16, struct.pack('<2I', k32.GetTickCount() & 0xFFFFFFFF, self.station))
+        self.mem.write(self.address + 12, struct.pack('<I', int(active)))
+        self.playing = bool(self.mem.u32(self.address + 24))
+
+    def report(self):
+        return {'supported': self.enabled, 'on': self.on, 'playing': self.playing, 'random': self.random_mode,
+                'station': self.stations[self.station], 'reason': self.reason}
+
+    def close(self):
+        if self.enabled and self.mem.alive():
+            self.mem.write(self.address + 12, bytes(4))
+        self.on = self.playing = False

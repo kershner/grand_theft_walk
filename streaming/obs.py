@@ -25,12 +25,16 @@ def poster_scene(game):
 
 def poster_message(phase, next_start_at=None, now=None):
     now = time.time() if now is None else now
+    if phase == 'waiting':
+        return "Walkin' starting soon..."
     if phase == 'starting':
         if next_start_at is None:
             raise ValueError('The opening countdown requires the scheduled gameplay start time.')
         remaining = max(0, math.ceil(next_start_at - now))
+        if remaining == 0:
+            return "Walkin' starting soon..."
         minutes, seconds = divmod(remaining, 60)
-        return f"Walkin starting soon: {minutes}m{seconds:02d}s"
+        return f"Walkin' starting soon: {minutes}m{seconds:02d}s"
     if phase == 'ending':
         zone = BroadcastSchedule.ZONE
         today = datetime.fromtimestamp(now, zone).date()
@@ -77,8 +81,8 @@ def configure_posters(client, plan, *, check=False):
         # Text size and inset scale with the OBS base canvas; anchor its bottom right.
         settings = {'text': '', 'read_from_file': False, 'color': 0xFFFFFF, 'opacity': 100,
                     'bk_opacity': 0, 'outline': True, 'outline_color': 0,
-                    'outline_size': 2, 'outline_opacity': 100,
-                    'font': {'face': 'Arial', 'size': round(height / 36), 'flags': 1},
+                    'outline_size': max(2, round(height / 240)), 'outline_opacity': 100,
+                    'font': {'face': 'Arial', 'size': round(height / 12), 'flags': 1},
                     'align': 'right', 'valign': 'bottom', 'extents': False, 'vertical': False}
         statuses = [item for item in items if item['sourceName'] == name]
         if name not in inputs:
@@ -95,6 +99,44 @@ def configure_posters(client, plan, *, check=False):
         client.set_scene_item_index(scene, text_id, len(client.get_scene_item_list(scene).scene_items) - 1)
         client.set_scene_item_locked(scene, text_id, True)
         client.set_scene_item_enabled(scene, text_id, True)
+        configure_status_shadow(client, row['game'], scene, text_id, width, height)
+
+
+def configure_status_shadow(client, game, scene, text_id, width, height):
+    """Reuse the live text input in a darkened scene so its shadow never goes stale."""
+    shadow = f'GTW Status Shadow - {game}'
+    text = f'GTW Status - {game}'
+    scenes = {row['sceneName'] for row in client.get_scene_list().scenes}
+    if shadow not in scenes:
+        client.create_scene(shadow)
+    items = client.get_scene_item_list(shadow).scene_items
+    matches = [item for item in items if item['sourceName'] == text]
+    shadow_text_id = (matches[0]['sceneItemId'] if matches else
+                      client.create_scene_item(shadow, text, True).scene_item_id)
+    offset = max(3, round(height / 180))
+    client.set_scene_item_transform(shadow, shadow_text_id, {
+        'positionX': width - width / 60 + offset, 'positionY': height - height / 45 + offset,
+        'alignment': 10, 'boundsType': 'OBS_BOUNDS_NONE', 'scaleX': 1.0, 'scaleY': 1.0,
+        'rotation': 0.0, 'cropLeft': 0, 'cropRight': 0, 'cropTop': 0, 'cropBottom': 0})
+    client.set_scene_item_enabled(shadow, shadow_text_id, True)
+    client.set_scene_item_locked(shadow, shadow_text_id, True)
+    filters = client.get_source_filter_list(shadow).filters
+    settings = {'brightness': -1.0, 'opacity': 85}
+    if any(row['filterName'] == 'GTW Dark Shadow' for row in filters):
+        client.set_source_filter_settings(shadow, 'GTW Dark Shadow', settings, True)
+    else:
+        client.create_source_filter(shadow, 'GTW Dark Shadow', 'color_filter_v2', settings)
+    items = client.get_scene_item_list(scene).scene_items
+    matches = [item for item in items if item['sourceName'] == shadow]
+    shadow_id = (matches[0]['sceneItemId'] if matches else
+                 client.create_scene_item(scene, shadow, True).scene_item_id)
+    client.set_scene_item_transform(scene, shadow_id, {
+        'positionX': 0.0, 'positionY': 0.0, 'alignment': 5, 'boundsType': 'OBS_BOUNDS_NONE',
+        'scaleX': 1.0, 'scaleY': 1.0, 'rotation': 0.0})
+    client.set_scene_item_index(scene, shadow_id, len(client.get_scene_item_list(scene).scene_items) - 1)
+    client.set_scene_item_index(scene, text_id, len(client.get_scene_item_list(scene).scene_items) - 1)
+    client.set_scene_item_enabled(scene, shadow_id, True)
+    client.set_scene_item_locked(scene, shadow_id, True)
 
 
 def configure_backgrounds(client, settings, *, root=ROOT, check=False):

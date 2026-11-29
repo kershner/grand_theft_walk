@@ -20,6 +20,7 @@ from core.controls import (
 from core.exploration import ExploreNavigator
 from core.files import NavigationHistory, read_state, write_state
 from core.missions import MissionSystem
+from core.radio import Radio
 from core.navigation import SmoothTurn, angle_delta, heading_to
 from core.runtime import DEFAULTS, DIRECTIONS, MODES, control_request, read_controls, request_expired
 from core.terrain import ExplorationPilot, NativeTerrain, TerrainNavigator, WaterMap
@@ -604,6 +605,7 @@ class Controller:
         self.view = ViewControl(focused=mem.foreground,
                                 look_multiplier=getattr(backend, "LOOK_MULTIPLIER", 1)) if self.capabilities.view else None
         self.input = NativeInput(mem) if getattr(args, "background", False) else None
+        self.radio = Radio(mem, self.session)
         if self.input:
             self.movement.keys = self.input.keys(self.movement.keys.bindings)
             if self.jump:
@@ -814,6 +816,8 @@ class Controller:
             camera=self.camera.report() if self.camera else {"supported": False},
             background=self.input.report() if self.input else {"enabled": False},
         )
+        self.report['radio'] = self.radio.report()
+        self.report['capabilities']['radio'] = self.radio.enabled
         navigation = (
             movement.navigator.report()
             if movement.navigator
@@ -866,6 +870,7 @@ class Controller:
         respawn_request = self.settings.get("respawn")
         respawn_pending = self.respawn and (self.respawn.active or self.respawn.requested(respawn_request))
         saving = self.autosave.tick(state, now, self.settings["autosave"] and not respawn_pending) if self.autosave else False
+        self.radio.tick(self.settings.get('radio'), state, saving=saving or bool(respawn_pending))
         if self.respawn and self.respawn.tick(respawn_request, state, now, saving=saving):
             self.movement.stop()
             if self.movement.navigator:
@@ -950,6 +955,10 @@ class Controller:
                 self.movement.stop()
         finally:
             failures = []
+            try:
+                self.radio.close()
+            except OSError as error:
+                failures.append(str(error))
             if self.input:
                 try:
                     self.input.close()
