@@ -7,12 +7,11 @@ import argparse
 import json
 import math
 import time
-from datetime import datetime
 from pathlib import Path
 
 import obsws_python
 
-from core.config import BroadcastSchedule, load_parameters
+from core.config import load_parameters
 from games import ACTIVE_GAMES, ROOT
 
 
@@ -36,10 +35,7 @@ def poster_message(phase, next_start_at=None, now=None):
         minutes, seconds = divmod(remaining, 60)
         return f"Walkin' starting soon: {minutes}m{seconds:02d}s"
     if phase == 'ending':
-        zone = BroadcastSchedule.ZONE
-        today = datetime.fromtimestamp(now, zone).date()
-        next_day = datetime.fromtimestamp(next_start_at, zone).date()
-        return "Taking a break!  Back " + ('tomorrow.' if next_day > today else 'in two hours.')
+        return "Taking a break!  Back in two hours."
     return ''
 
 

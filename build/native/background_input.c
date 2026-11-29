@@ -155,6 +155,53 @@ static DWORD music, music_mode, music_upcoming, change_music, play_music, stop_m
 static DWORD sa_radio_start = 0x4EB3C0, sa_radio_stop = 0x4E9820, sa_radio_query = 0x4E8350;
 static DWORD sa_radio_pause = 0x4EA590, sa_frequency = 0x4D8960, sa_hardware = 0xB5F8B8;
 
+/* SA 1.0 CAEStreamThread::Service assumes every initialised decoder has a
+   positive duration, then divides by it at 0x4F1464. Reject invalid lengths
+   via its existing decoder-delete/next-stream path, before that division.
+   This also covers ordinary vehicle radio and other streamed game audio. */
+__declspec(dllexport) struct {
+    DWORD protocol, installed;
+    volatile LONG skipped;
+} GTWAudioGuard = {1};
+
+static void stream_guard_code(BYTE *code, DWORD success, DWORD failure) {
+    static const BYTE body[] = {
+        0x8B,0x1F,0xFF,0x53,0x08, /* original: vtable; GetStreamLengthMs */
+        0x85,0xC0,0x7F,0x0E,      /* positive -> original cursor calculation */
+        0xF0,0xFF,0x05,0,0,0,0,   /* lock inc skipped (audio worker thread) */
+        0x8B,0xCF,                /* ECX decoder for original destructor */
+        0xE9,0,0,0,0,             /* invalid -> existing failed-decoder path */
+        0xE9,0,0,0,0              /* valid -> original code, EAX unchanged */
+    };
+    memcpy(code, body, sizeof(body));
+    *(DWORD *)(code + 12) = (DWORD)&GTWAudioGuard.skipped;
+    *(DWORD *)(code + 19) = failure - (DWORD)(code + 23);
+    *(DWORD *)(code + 24) = success - (DWORD)(code + 28);
+}
+
+static int install_stream_guard(void) {
+    BYTE *code;
+    DWORD previous, ignored;
+    const DWORD site = 0x4F1457;
+    if (memcmp((void *)site, "\x8B\x1F\xFF\x53\x08", 5)
+            || memcmp((void *)0x4F1497, "\x8B\x07\x6A\x01\xFF\x50\x18", 7)) return 0;
+    code = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!code) return 0;
+    stream_guard_code(code, site + 5, 0x4F1497);
+    if (!VirtualProtect(code, 4096, PAGE_EXECUTE_READ, &previous)
+            || !VirtualProtect((void *)site, 5, PAGE_EXECUTE_READWRITE, &previous)) {
+        VirtualFree(code, 0, MEM_RELEASE);
+        return 0;
+    }
+    FlushInstructionCache(GetCurrentProcess(), code, 28);
+    *(BYTE *)site = 0xE9;
+    *(DWORD *)(site + 1) = (DWORD)code - site - 5;
+    FlushInstructionCache(GetCurrentProcess(), (void *)site, 5);
+    VirtualProtect((void *)site, 5, previous, &ignored);
+    GTWAudioGuard.installed = 1;
+    return 1;
+}
+
 static int radio_allowed(void) {
     DWORD ped = *(DWORD *)player;
     if (!GTWRadio.enabled || GetTickCount() - GTWRadio.heartbeat >= 1500 || !playable()) return 0;
@@ -340,6 +387,7 @@ static int install(void) {
     }
     GTWRadio.game = GTWInput.game;
     GTWRadio.ready = 1;
+    if (GTWInput.game == 1 && !install_stream_guard()) return 0;
     for (i = 0; i < count; i++) {
         if (!redirect_call(calls[i], (DWORD)update)) return 0;
     }

@@ -6,6 +6,44 @@
 
 static int calls;
 
+static int decoder_length, decoder_fallbacks;
+static void *decoder_vtable[3];
+static void **decoder = decoder_vtable;
+
+static int __fastcall fake_decoder_length(void *object, void *unused) {
+    assert(object == &decoder);
+    return decoder_length;
+}
+
+static int __fastcall fake_decoder_fallback(void *object, void *unused) {
+    assert(object == &decoder);
+    decoder_fallbacks++;
+    return -1;
+}
+
+static void test_stream_guard(void) {
+    BYTE *code = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    int (__cdecl *run)(void *) = (void *)code;
+    int i, lengths[] = {0, -1, -2147483647-1, 1, 100, 2147483647};
+    BYTE caller[] = {0x53,0x57,0x8B,0x7C,0x24,0x0C,0x8B,0xCF,
+                     0xE8,0,0,0,0,0x5F,0x5B,0xC3};
+    BYTE divide[] = {0x8B,0xC8,0xB8,123,0,0,0,0x31,0xD2,0xF7,0xF1,0x8B,0xC2,0xC3};
+    assert(code);
+    decoder_vtable[2] = fake_decoder_length;
+    memcpy(code, caller, sizeof(caller));
+    *(DWORD *)(code + 9) = (DWORD)(code + 64) - (DWORD)(code + 13);
+    memcpy(code + 128, divide, sizeof(divide));
+    stream_guard_code(code + 64, (DWORD)(code + 128), (DWORD)fake_decoder_fallback);
+    FlushInstructionCache(GetCurrentProcess(), code, 4096);
+    GTWAudioGuard.skipped = 0;
+    for (i = 0; i < 6000; i++) {
+        decoder_length = lengths[i % 6];
+        assert(run(&decoder) == (decoder_length <= 0 ? -1 : 123 % decoder_length));
+    }
+    assert(decoder_fallbacks == 3000 && GTWAudioGuard.skipped == 3000);
+    VirtualFree(code, 0, MEM_RELEASE);
+}
+
 static BYTE fake_music[0x4000], fake_ped[0x800], fake_menu, fake_pause;
 static WORD fake_disabled;
 static DWORD fake_player;
@@ -233,6 +271,7 @@ static void setup(DWORD game) {
 }
 
 int main(void) {
+    test_stream_guard();
     test_radio();
     test_mouse_pulses_do_not_repeat_or_accumulate();
     test_early_display_query();

@@ -1,7 +1,10 @@
 """Radio selection, timed random changes, and native bridge lease contracts."""
 
 import struct
+import subprocess
+import tempfile
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -11,6 +14,18 @@ from tests.fixtures import MemoryFixture, StateTestCase, bridge_exports
 
 
 class RadioTests(StateTestCase):
+    def test_native_decoder_guard_preserves_valid_streams_and_rejects_invalid_lengths(self):
+        root = Path(__file__).resolve().parents[1]
+        compiler = root / 'games/san_andreas/runtime/build/tcc/tcc.exe'
+        if not compiler.exists():
+            self.skipTest('Native audio test requires the local TinyCC compiler')
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / 'native-audio-tests.exe'
+            subprocess.run([str(compiler), '-o', str(program),
+                            str(root / 'tests/native_terrain.c'), '-luser32'],
+                           check=True, capture_output=True, text=True)
+            subprocess.run([str(program)], check=True, capture_output=True, text=True, timeout=10)
+
     def radio(self, game):
         memory = MemoryFixture()
         memory.profile = SimpleNamespace(id=game)
@@ -143,3 +158,25 @@ class RadioTests(StateTestCase):
         radio.tick(self.request('on'), self.state())
         self.assertFalse(radio.enabled)
         self.assertEqual(memory.data, {})
+
+    def test_sa_guard_reports_and_logs_discarded_streams(self):
+        radio = self.radio('san_andreas')
+        mem = radio.mem
+        bridge_exports(mem, 0x100000, {'GTWRadio': 0x1000, 'GTWAudioGuard': 0x1100})
+        mem.write(0x101100, struct.pack('<3I', 1, 1, 2))
+        radio = Radio(mem, 'session')
+        self.assertTrue(radio.report()['audio_guard'])
+        self.assertEqual(radio.report()['invalid_streams_skipped'], 2)
+        mem.write(0x101108, struct.pack('<I', 3))
+        with self.assertLogs('core.radio', level='WARNING') as log:
+            radio.tick(None, self.state())
+        self.assertIn('invalid-length stream', log.output[0])
+        self.assertEqual(radio.report()['invalid_streams_skipped'], 3)
+        with patch('core.radio.logger.warning') as warning:
+            radio.tick(None, self.state())
+            warning.assert_not_called()
+
+    def test_old_sa_bridge_remains_compatible_without_guard(self):
+        radio = self.radio('san_andreas')
+        self.assertTrue(radio.enabled)
+        self.assertFalse(radio.report()['audio_guard'])

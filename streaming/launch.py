@@ -72,6 +72,7 @@ def main(argv=None):
     parser.add_argument("--parameters", type=Path, default=ROOT / "parameters.json")
     parser.add_argument("--mode", choices=("dev", "prod", "twitch"))
     parser.add_argument("--game", choices=ACTIVE_GAMES, help="Choose the first game in the rotation")
+    parser.add_argument("--start-now", action="store_true", help="Skip the current break and begin the opening countdown now")
     parser.add_argument("--dry-run", action="store_true", help="Show selection without starting apps or accessing Twitch")
     parser.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -119,11 +120,13 @@ def main(argv=None):
                    "--mode", mode, "--elevated"]
         if args.game is not None:
             command += ['--game', game]
+        if args.start_now:
+            command.append('--start-now')
         elevate(command, ROOT)
         return
     show_console()
     configure_logging(ROOT / "runtime", log_name="stream")
-    run_session(params, args.parameters, args.game, mode)
+    run_session(params, args.parameters, args.game, mode, start_now=args.start_now)
 
 
 class ManagedGames:
@@ -234,7 +237,7 @@ def recover_session(schedule, games, obs, reason, now):
             logger.error('Waiting for OBS to reconnect; session time is preserved.')
 
 
-def run_session(params, parameters_path, game, mode='prod'):
+def run_session(params, parameters_path, game, mode='prod', *, start_now=False):
     """Keep status/chat alive through breaks and sync Twitch away from the timing loop."""
     from chat.oauth import OAuthTokens
     from chat.twitch import CATEGORIES, StreamMetadata, TwitchSchedule, offline_title
@@ -250,6 +253,8 @@ def run_session(params, parameters_path, game, mode='prod'):
         except (OSError, ValueError, KeyError, RuntimeError):
             resume_live = False
         schedule = BroadcastSchedule(params, mode, game, resume_live=resume_live)
+        if start_now:
+            schedule.request_start(time.time(), game)
         games = ManagedGames(params)
         obs, sync, metadata = None, None, None
         services = []
@@ -260,9 +265,9 @@ def run_session(params, parameters_path, game, mode='prod'):
         service_retry_at = {}
 
         def publish_offline(game, earliest, *, ending=False):
-            start = schedule.fit(earliest)
+            start = earliest
             target = dict(schedule.data, game=game, next_start_at=start, ending=ending,
-                          phase='overnight' if start >= schedule.window(time.time())[1] else 'break')
+                          phase='break')
             target.pop('transition', None)
             schedule.data['transition'] = target
             schedule.save()
@@ -371,23 +376,15 @@ def run_session(params, parameters_path, game, mode='prod'):
                             if not obs.capture_ready(schedule.data['game']):
                                 raise RuntimeError('Game capture is unavailable')
                         duration = schedule.data.get('session_seconds', schedule.LIVE_SECONDS)
-                        cutoff = schedule.window(schedule.data['started_at'])[1]
-                        if now >= cutoff or monotonic - live_started >= duration:
-                            if now >= schedule.data['deadline'] or monotonic - live_started >= duration:
-                                games.walking(False)
-                                schedule.ending(time.time())
-                                if obs is not None:
-                                    obs.show_poster(schedule.data['game'], 'ending', schedule.data['next_start_at'])
-                                    worker.submit(metadata.update, {}, schedule=dict(schedule.data))
-                                games.close()
-                                # Both the break and closing duration start when GTA has closed.
-                                schedule.ending(time.time())
-                            else:
-                                games.walking(False)
-                                if obs is not None:
-                                    obs.stop_stream()
-                                schedule.data['obs_managed'] = False
-                                schedule.interrupt(time.time(), 'Midnight cutoff; retrying a full session tomorrow')
+                        if monotonic - live_started >= duration:
+                            games.walking(False)
+                            schedule.ending(time.time())
+                            if obs is not None:
+                                obs.show_poster(schedule.data['game'], 'ending', schedule.data['next_start_at'])
+                                worker.submit(metadata.update, {}, schedule=dict(schedule.data))
+                            games.close()
+                            # Both the break and closing duration start when GTA has closed.
+                            schedule.ending(time.time())
                     elif schedule.data['phase'] == 'ending':
                         if now >= schedule.data['deadline']:
                             if obs is not None:
@@ -444,24 +441,18 @@ def run_session(params, parameters_path, game, mode='prod'):
                                     next_start_at=max(schedule.data['next_start_at'], time.time() + schedule.poster_seconds))
                                 opening_rotation.pop('transition', None)
                                 metadata.update({}, schedule=opening_rotation)
-                            if schedule.fit(time.time() + schedule.poster_seconds) <= time.time() + schedule.poster_seconds:
-                                if obs is not None:
-                                    obs.show_poster(schedule.data['game'], 'starting',
-                                        max(schedule.data['next_start_at'], time.time() + schedule.poster_seconds))
-                                    schedule.data['obs_managed'] = True
-                                    schedule.save()
-                                    obs.start_stream()
-                                # Use the same deadline for the opening duration and its countdown.
-                                schedule.starting(time.time())
-                                logger.info("Opening poster live for %s minutes; GTA launches when the countdown reaches zero.",
-                                            schedule.poster_seconds / 60)
-                                logger.info("Opening poster live for %s minutes; GTA launches when the countdown reaches zero.",
-                                            schedule.poster_seconds / 60)
-                                if obs is not None:
-                                    obs.update_poster_text(schedule.data['game'], 'starting', schedule.data['next_start_at'])
-                            else:
-                                schedule.data['deadline'] = schedule.fit(time.time() + schedule.poster_seconds)
-                                schedule.refresh(time.time())
+                            if obs is not None:
+                                obs.show_poster(schedule.data['game'], 'starting',
+                                    max(schedule.data['next_start_at'], time.time() + schedule.poster_seconds))
+                                schedule.data['obs_managed'] = True
+                                schedule.save()
+                                obs.start_stream()
+                            # Use the same deadline for the opening duration and its countdown.
+                            schedule.starting(time.time())
+                            logger.info("Opening poster live for %s minutes; GTA launches when the countdown reaches zero.",
+                                        schedule.poster_seconds / 60)
+                            if obs is not None:
+                                obs.update_poster_text(schedule.data['game'], 'starting', schedule.data['next_start_at'])
                 except Exception as error:
                     reason = str(error) if isinstance(error, (RuntimeError, ValueError)) else type(error).__name__
                     logger.error('Session interrupted: %s. Retrying in five seconds with time preserved.', reason)

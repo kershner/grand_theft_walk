@@ -49,10 +49,7 @@ def offline_title(schedule, now=None):
     title = get_game(game).title
     zone = ZoneInfo('America/New_York')
     start = datetime.fromtimestamp(schedule['next_start_at'], zone)
-    today = datetime.fromtimestamp(now, zone).date()
     clock = start.strftime('%I:%M %p').lstrip('0')
-    if schedule.get('ending') and start.date() > today:
-        return f'Back tomorrow at {clock} ET · {title}'
     return f'Taking a break · {title} goes live at {clock} ET'
 
 

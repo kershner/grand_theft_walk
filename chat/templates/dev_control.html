@@ -220,7 +220,7 @@ async function pollSchedule() {
     const names = {san_andreas: 'San Andreas', vice_city: 'Vice City', gta_iii: 'GTA III'};
     const stale = Date.now() / 1000 - data.updated > 45;
     const labels = {live: `LIVE · ${names[data.game]}`, break: 'OFFLINE · Taking a break',
-                    overnight: 'Offline for the night', preparing: 'Preparing broadcast',
+                    overnight: 'Between broadcasts', preparing: 'Preparing broadcast',
                     starting: `LIVE · Starting soon · ${names[data.game]}`,
                     ending: `LIVE · Taking a break · ${names[data.game]}`};
     document.getElementById('schedule-phase').textContent = stale ? 'Connection lost' : labels[data.phase];

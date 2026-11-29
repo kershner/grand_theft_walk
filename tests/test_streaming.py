@@ -122,17 +122,72 @@ class ScheduledBroadcastTests(StateTestCase):
         with patch('core.config.time.time', return_value=now):
             return self.Schedule({}, now=now, path=self.path)
 
-    def test_normal_day_has_four_full_sessions_and_two_hour_breaks(self):
+    def test_sessions_and_two_hour_breaks_continue_across_midnight(self):
         schedule = self.schedule()
         plan = schedule.upcoming(self.now)
         self.assertEqual([item['start'] for item in plan[:5]], [self.at(value) for value in (
             '2026-11-25T09:00:00','2026-11-25T13:00:00','2026-11-25T17:00:00',
-            '2026-11-25T21:00:00','2026-11-26T09:00:00')])
+            '2026-11-25T21:00:00','2026-11-26T01:00:00')])
         self.assertEqual([item['game'] for item in plan[:4]], ['san_andreas','vice_city','gta_iii','san_andreas'])
         self.assertTrue(schedule.start(self.now))
         schedule.finish(self.now + 7200)
         self.assertEqual(schedule.data['game'], 'vice_city')
         self.assertEqual(schedule.data['next_start_at'], self.now + 14400)
+
+    def test_late_night_and_early_morning_sessions_start_immediately(self):
+        for timestamp in ('2026-11-25T23:59:00', '2026-11-26T01:00:00', '2026-11-26T08:00:00'):
+            with self.subTest(timestamp=timestamp):
+                now = self.at(timestamp)
+                schedule = self.schedule(now)
+                self.assertTrue(schedule.start(now))
+                self.assertEqual(schedule.data['deadline'], now + 7200)
+                self.assertEqual(schedule.data['next_start_at'], now + 14400)
+                plan = schedule.upcoming(now, count=20)
+                self.assertEqual([p['start'] for p in plan],
+                                 [now + 14400 * i for i in range(1, 21)])
+
+    def test_start_command_skips_break_and_stale_retry_but_keeps_opening_countdown(self):
+        schedule = self.schedule()
+        schedule.data.update(deadline=self.now + 7200, resume_seconds=123, retry_at=self.now + 60)
+        schedule.request_start(self.now, 'vice_city')
+        self.assertEqual(schedule.data['game'], 'vice_city')
+        self.assertEqual(schedule.data['next_start_at'], self.now)
+        self.assertNotIn('resume_seconds', schedule.data)
+        schedule.starting(self.now)
+        self.assertEqual(schedule.data['next_start_at'], self.now + schedule.poster_seconds)
+        schedule.start(self.now + schedule.poster_seconds)
+        self.assertEqual(schedule.data['session_seconds'], 7200)
+
+    def test_start_command_leaves_active_broadcast_untouched(self):
+        schedule = self.schedule()
+        schedule.start(self.now)
+        original = dict(schedule.data)
+        schedule.request_start(self.now + 60, 'vice_city')
+        self.assertEqual(schedule.data, original)
+
+    def test_old_overnight_wait_becomes_a_normal_break(self):
+        from core.files import write_state
+        now = self.at('2026-11-26T00:30:00')
+        write_state(self.path, dict(game='vice_city', phase='overnight',
+                                   deadline=now + 1800, next_start_at=self.at('2026-11-26T09:00:00'),
+                                   slot_id='previous'))
+        schedule = self.schedule(now)
+        self.assertEqual(schedule.data['phase'], 'break')
+        self.assertEqual(schedule.data['next_start_at'], now + 1800)
+        self.assertEqual(schedule.data['game'], 'vice_city')
+
+    def test_resuming_live_session_removes_morning_deferral_without_resetting_gameplay(self):
+        from core.files import read_state, write_state
+        now = self.at('2026-11-25T21:00:00')
+        schedule = self.schedule(now)
+        schedule.start(now)
+        data = read_state(self.path)
+        data['next_start_at'] = self.at('2026-11-26T09:00:00')
+        write_state(self.path, data)
+        restored = self.Schedule({}, now=now + 3600, path=self.path, resume_live=True)
+        self.assertEqual(restored.data['started_at'], now)
+        self.assertEqual(restored.data['deadline'], now + 7200)
+        self.assertEqual(restored.data['next_start_at'], now + 14400)
 
 
     def test_uninterrupted_live_stream_retains_its_original_end_time(self):
@@ -168,6 +223,13 @@ class ScheduledBroadcastTests(StateTestCase):
         self.assertEqual(schedule.data['next_start_at'], self.now + 14580)
 
     def test_countdown_precedes_launch_and_closing_precedes_stream_stop(self):
+        self.check_countdown_and_closing()
+
+    def test_launcher_runs_full_session_through_midnight(self):
+        self.now = self.at('2026-11-25T23:00:00')
+        self.check_countdown_and_closing()
+
+    def check_countdown_and_closing(self):
         from copy import deepcopy
         from chat import twitch
         records, events, clock = {}, [], [self.now]
@@ -248,13 +310,15 @@ class PosterTitleTests(StateTestCase):
             self.assertEqual(title, poster_message('starting', 430, now))
             self.assertEqual(title, "Walkin' starting soon: " + remaining)
 
-    def test_closing_title_matches_same_day_and_overnight_poster(self):
+    def test_closing_title_promises_two_hour_break_even_across_midnight(self):
         for next_start in (8200, 100000):
             schedule = {'phase': 'ending', 'next_start_at': next_start}
             with patch('chat.twitch.time.time', return_value=1000):
                 self.metadata.update({}, now=1000, schedule=schedule)
             self.assertEqual(self.metadata.request.call_args.kwargs['json']['title'],
                              poster_message('ending', next_start, 1000))
+            self.assertEqual(poster_message('ending', next_start, 1000),
+                             "Taking a break!  Back in two hours.")
 
     def test_waiting_title_matches_poster_when_capture_is_missing(self):
         self.metadata.update({}, schedule={'phase': 'starting', 'next_start_at': 100,

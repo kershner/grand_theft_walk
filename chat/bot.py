@@ -420,12 +420,7 @@ class ChatBot:
                 return [offline_title(schedule.get('transition', schedule))]
             if STREAM_WARNING_SECONDS - 60 < remaining <= STREAM_WARNING_SECONDS and self.warned_slot != identity:
                 self.warned_slot = identity
-                from core.config import BroadcastSchedule
-                next_start = schedule.get('next_start_at') or BroadcastSchedule.fit(
-                    schedule['deadline'] + BroadcastSchedule.BREAK_SECONDS)
-                overnight = next_start >= BroadcastSchedule.window(schedule['deadline'] - 1)[1]
-                return ['The stream is ending in 10 minutes!  Back in the morning.' if overnight else
-                        'The stream is ending in 10 minutes!  Back in two hours.']
+                return ['The stream is ending in 10 minutes!  Back in two hours.']
             return []
         return []
 

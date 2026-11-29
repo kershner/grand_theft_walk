@@ -29,6 +29,8 @@ class Radio:
         self.mem, self.session = memory, session
         self.stations = STATIONS[memory.profile.id]
         self.address = None
+        self.guard_address = None
+        self.invalid_streams_skipped = 0
         self.station = 0
         self.on = False
         self.playing = False
@@ -50,6 +52,14 @@ class Radio:
             # A newly attached controller starts silent, even if its predecessor
             # left a live lease. Never inherit a previous session's command.
             self.mem.write(address + 12, bytes(4))
+            if memory.profile.id == 'san_andreas':
+                try:
+                    guard = module_export(memory, module, 'GTWAudioGuard', 12)
+                    if memory.unpack(guard, '2I') == (1, 1):
+                        self.guard_address = guard
+                        self.invalid_streams_skipped = memory.u32(guard + 8)
+                except (OSError, RuntimeError, ValueError):
+                    pass  # Older bridges remain compatible until upgraded.
         except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
             logger.warning('Radio unavailable: %s', error)
 
@@ -60,6 +70,11 @@ class Radio:
     def tick(self, request, state, *, suspended=False, now=None):
         if not self.enabled:
             return
+        if self.guard_address is not None:
+            skipped = self.mem.u32(self.guard_address + 8)
+            if skipped != self.invalid_streams_skipped:
+                logger.warning('Audio guard discarded an invalid-length stream; total skipped: %s', skipped)
+                self.invalid_streams_skipped = skipped
         now = time.monotonic() if now is None else now
         if isinstance(request, dict) and request.get('id') != self.last_request:
             self.last_request = request.get('id')
@@ -91,7 +106,9 @@ class Radio:
 
     def report(self):
         return {'supported': self.enabled, 'on': self.on, 'playing': self.playing, 'random': self.random_mode,
-                'station': self.stations[self.station], 'reason': self.reason}
+                'station': self.stations[self.station], 'reason': self.reason,
+                'audio_guard': self.guard_address is not None,
+                'invalid_streams_skipped': self.invalid_streams_skipped}
 
     def close(self):
         if self.enabled and self.mem.alive():
