@@ -104,3 +104,40 @@ class ExplorationTrailTests(StateTestCase):
             navigator.recent_ground.clear()
             navigator.save_memory(3,force=True)
             self.assertFalse(ExploreNavigator(memory_path=path).recent_ground)
+
+
+class NavigationBoundaryTests(StateTestCase):
+    def test_jump_boundary_survives_coverage_save_and_reload(self):
+        from core.exploration import ExploreNavigator
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'exploration'
+            navigator = ExploreNavigator(memory_path=path)
+            navigator.observe((0., 0., 0.), 0.)
+            navigator.break_connection()
+            navigator.observe((15., 0., 0.), 1.)
+            navigator.save_memory(2., force=True)
+            restored = ExploreNavigator(memory_path=path)
+            self.assertTrue(restored.recent_ground.near((0., 0., 0.)))
+            self.assertFalse(restored.recent_ground.near((7.5, 0., 0.)))
+            self.assertTrue(restored.recent_ground.near((15., 0., 0.)))
+
+    def test_handoff_restores_course_only_near_saved_position(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from core.files import NavigationHistory
+        from core.terrain import WalkingPilot
+        with tempfile.TemporaryDirectory() as folder:
+            terrain = SimpleNamespace(enabled=False, sensor=Mock(), water=None)
+            path = Path(folder) / 'navigation'
+            first = WalkingPilot(terrain, history=NavigationHistory(path))
+            state = dict(pid=123, identity='one', position=dict(x=0., y=0., z=0.), heading=1., standing=True)
+            first.tick(state, 0.)
+            first.save_history(force=True)
+            resumed = WalkingPilot(terrain, history=NavigationHistory(path))
+            resumed.sync_history(state)
+            self.assertEqual(resumed.course, 1.)
+            state['position']['x'] = 100.
+            displaced = WalkingPilot(terrain, history=NavigationHistory(path))
+            displaced.sync_history(state)
+            self.assertIsNone(displaced.course)
+            self.assertTrue(displaced.route_history)

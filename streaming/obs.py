@@ -35,7 +35,7 @@ def poster_message(phase, next_start_at=None, now=None):
         minutes, seconds = divmod(remaining, 60)
         return f"Walkin' starting soon: {minutes}m{seconds:02d}s"
     if phase == 'ending':
-        return "Taking a break!  Back in two hours."
+        return "Taking a break! Back in a while..."
     return ''
 
 

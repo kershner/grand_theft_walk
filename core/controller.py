@@ -6,6 +6,7 @@ import sqlite3
 import time
 import uuid
 from collections import deque
+from dataclasses import dataclass
 
 from core.controls import (
     HighJump,
@@ -21,360 +22,233 @@ from core.exploration import ExploreNavigator
 from core.files import NavigationHistory, read_state, write_state
 from core.missions import MissionSystem
 from core.radio import Radio
-from core.navigation import SmoothTurn, angle_delta, heading_to
+from core.navigation import SmoothTurn, WaterMap, angle_delta
 from core.runtime import DEFAULTS, DIRECTIONS, MODES, control_request, read_controls, request_expired
-from core.terrain import ExplorationPilot, NativeTerrain, TerrainNavigator, WaterMap
+from core.terrain import WalkingPilot, NativeTerrain, TerrainNavigator
 
 
 logger = logging.getLogger(__name__)
 SECONDS_PER_STEP = 1.0
 WALK_SPEED_MULTIPLIER = 0.75
-RECOVERY_ESCAPE_RADIUS = 8.0
 JUMP_LANDING_GRACE = 3.0
 JUMP_GROUND_SETTLE = .6
 JUMP_LIMIT_PER_FIVE_MINUTES = 5
 
-def distance(a, b):
-    return math.hypot(a["x"] - b["x"], a["y"] - b["y"])
+
+@dataclass
+class JumpAction:
+    phase: str
+    started: float = None
+    origin: tuple = None
+    request_id: str = None
+    grounded_since: float = None
 
 
 class Walking:
+    """Execute manual input and one pilot's decisions, including jump phases."""
+
     def __init__(self, graph=None, navigation_error=None, focused=None, bindings=None,
                  turn_multiplier=1, exploration_path=None):
         bindings = bindings if bindings is not None else {"forward": "w", "back": "s", "walk": "f2"}
         self.keys = Keys(bindings, focused=focused)
         self.walk_modifier = {"walk"} if "walk" in bindings else set()
-        self.origin = None
-        self.progress_at = 0.0
-        self.recovery_target = None
-        self.recovery_goal = None
-        self.recovery_side = 0
-        self.recovery_best_remaining = math.inf
-        self.recovery_progress_at = 0.0
-        self.last_waypoint = None
-        self.recovery_anchor = None
-        self.recovery_attempts = 0
-        self.recoveries = 0
-        self.jump_supported = False
-        self.recovery_jump_setup = None
-        self.recovery_jump_request = None
-        self.recovery_jump_started = None
-        self.recovery_jump_airborne = False
-        self.recovery_jump_id = None
-        self.recovery_jump_failed = False
-        self.jump_seen_id = None
-        self.jump_takeoff_event = False
-        self.jump_takeoff_until = 0.0
-        self.jump_landing_pending = False
-        self.jump_route_origin = None
-        self.jump_landing_since = None
-        self.jump_grounded_since = None
-        self.jump_grace_until = 0.0
-        self.jump_sites = deque(maxlen=32)
-        self.jump_budget_used = 0
-        self.mode = None
         self.navigator = ExploreNavigator(graph, memory_path=exploration_path)
         self.navigation_error = navigation_error
-        self.smooth_turn = SmoothTurn(speed=80 * turn_multiplier,
-                                      acceleration=120 * turn_multiplier)
+        self.smooth_turn = SmoothTurn(speed=80 * turn_multiplier, acceleration=120 * turn_multiplier)
         self.turn_multiplier = turn_multiplier
+        self.mode = None
+        self.terrain = self.pilot = self.navigation_history = None
         self.manual_turn = 0
         self.manual_direction = None
-        self.manual_until = 0.0
+        self.manual_until = 0.
         self.explore_manual_origin = None
-        self.turn_direction = 0
-        self.aligning = False
-        self.terrain = None
-        self.pilot = None
-        self.navigation_history = None
-        self.jump_history_feedback = None
+        self.aligning = self.commanded = False
+        self.jump_supported = False
+        self.jump_action = None
+        self.recovery_jump_request = None
+        self.jump_seen_id = self.jump_history_feedback = None
+        self.jump_sites = deque(maxlen=32)
+        self.recoveries = 0
+        self.paused_at = None
 
     def steer(self, direction, mode, state, amount=1):
-        if type(amount) is not int or not 1 <= amount <= 100:
-            return False
-        usable = can_control(state)
-        if not usable:
+        if type(amount) is not int or not 1 <= amount <= 100 or not can_control(state):
             return False
         self.set_mode(mode)
-        if mode == "explore" and self.explore_manual_origin is None:
-            self.explore_manual_origin = dict(state['position'])
         if mode == "mission":
-            if self.navigator is None or direction not in ("left", "right", "forward"):
+            if direction not in ("left", "right", "forward"):
                 return False
             self.navigator.turn = direction
         elif direction in ("left", "right"):
-            self.manual_turn += (
-                (-1 if direction == "left" else 1) * amount * MOUSE_UNITS_PER_STEP
-                * self.turn_multiplier
-            )
+            self.manual_turn += (-1 if direction == "left" else 1) * amount * MOUSE_UNITS_PER_STEP * self.turn_multiplier
         elif direction in ("forward", "back"):
-            self.recovery_target = None
             self.manual_direction = direction
             self.manual_until = time.monotonic() + amount * SECONDS_PER_STEP
         else:
             return False
+        if mode != 'mission':
+            self.explore_manual_origin = dict(state['position'])
+            self.jump_action = self.recovery_jump_request = None
         return True
 
-    def stop(self, preserve_recovery=False):
+    def stop(self):
         self.keys.release()
-        if self.pilot:
+        if self.pilot and self.pilot.course is not None:
             self.pilot.reset()
-        self.origin = None
-        self.recovery_target = None
-        if not preserve_recovery:
-            self.recovery_anchor = None
-            self.recovery_attempts = 0
-            self.recovery_goal = None
-            self.recovery_side = 0
-            self.jump_takeoff_event = False
-            self.jump_takeoff_until = self.jump_grace_until = 0.0
-            self.jump_landing_pending = False
-            self.jump_route_origin = None
-            self.jump_landing_since = None
-            self.jump_grounded_since = None
         if self.terrain:
             self.terrain.reset()
-        self.recovery_jump_setup = None
-        self.recovery_jump_request = self.recovery_jump_started = None
-        self.recovery_jump_airborne = False
-        self.recovery_jump_id = None
-        self.recovery_jump_failed = False
-        self.smooth_turn.reset()
+        self.navigator.break_connection()
+        self.jump_action = self.recovery_jump_request = None
         self.manual_turn = 0
-        self.manual_direction = None
-        self.manual_until = 0.0
-        self.explore_manual_origin = None
-        self.turn_direction = 0
-        self.aligning = False
+        self.manual_direction = self.explore_manual_origin = None
+        self.manual_until = 0.
+        self.aligning = self.commanded = False
+        self.paused_at = None
+        self.smooth_turn.reset()
 
     def set_mode(self, mode):
-        if mode == 'mission' and self.navigator is not None and self.navigator.destination is None:
+        if mode == 'mission' and self.navigator.destination is None:
             mode = 'explore'
         if mode != self.mode:
             self.stop()
-            self.last_waypoint = None
-            self.jump_sites.clear()
-            self.jump_budget_used = 0
-            if self.navigator:
-                self.navigator.reset()
-                getattr(self.navigator, 'motion_history', []).clear()
-                self.navigator.exploring = mode == "explore"
-                if mode != "mission":
-                    self.navigator.set_destination(None)
+            self.navigator.reset()
+            if mode != 'mission':
+                self.navigator.set_destination(None)
             self.mode = mode
 
     def backing_up(self, now):
-        return (
-            (self.manual_direction == "back" and now < self.manual_until)
-            or (self.recovery_jump_setup is not None and self.recovery_jump_setup[0] == "back")
-        )
+        return ((self.manual_direction == 'back' and now < self.manual_until)
+                or (self.jump_action is not None and self.jump_action.phase == 'back'))
 
-    def recover(self, position, now, state=None):
-        if self.terrain:
-            self.terrain.reset()
-        self.recoveries += 1
-        if self.recovery_anchor is None:
-            self.recovery_anchor = dict(position)
-            self.recovery_goal = self.last_waypoint
-        self.recovery_attempts += 1
-        self.recovery_jump_setup = None
-        self.recovery_jump_request = self.recovery_jump_started = None
-        self.recovery_jump_airborne = False
-        self.recovery_jump_id = None
-        self.recovery_jump_failed = False
-        self.jump_budget_used = sum(now - when < 300 and distance(position, origin) < 12
-                                    and abs(position["z"] - origin["z"]) <= 3
-                                    for origin, when in self.jump_sites)
-        attempt_jump = self.recovery_attempts % 2 == 1
-        grounded = state is None or (state.get("standing", True) and not state.get("in_air", False))
-        if self.jump_supported and attempt_jump and grounded and self.jump_budget_used < JUMP_LIMIT_PER_FIVE_MINUTES:
-            self.jump_sites.append((dict(position), now))
-            self.jump_budget_used += 1
-            self.recovery_jump_setup = ("back", now, dict(position))
-            self.keys.set(self.walk_modifier | {"back"})
-            self.recovery_target = None
-            self.origin, self.progress_at = dict(position), now
-            self.aligning = False
-            self.smooth_turn.reset()
-            if self.mode == "explore":
-                self.navigator.progress_target = None
-            return "obstacle recovery: backing up for jump"
-        if self.mode == "explore":
-            self.navigator.avoid_target(now, retreat=False)
-        self.plan_detour(position, now, state)
-        self.origin, self.progress_at = dict(position), now
-        self.aligning = False
-        self.turn_direction = 0
-        return "obstacle recovery: steering around obstacle"
+    def pause(self, now):
+        """Pause clocks without resetting the journey or recovery budget."""
+        self.keys.release()
+        self.commanded = False
+        self.smooth_turn.reset()
+        if self.paused_at is None:
+            self.paused_at = now
+            self.navigator.break_connection()
+            if self.pilot:
+                self.pilot.clear_route_history('walking paused')
+        if self.pilot:
+            self.pilot.pause(now)
+            self.pilot.restore_probe = self.pilot.water_probe = None
 
-    def plan_detour(self, position, now, state):
-        """Probe a short corridor, favoring known paths and a consistent side.
-
-        These are movement attempts, not collision raycasts. Failed bearings
-        remain excluded while feedback from actual walking guides the detour.
-        """
-        origin = tuple(position[axis] for axis in ('x', 'y', 'z'))
-        facing = (state or {}).get('camera_heading')
-        if facing is None:
-            facing = (state or {}).get('heading', self.navigator.course or 0)
-        failed = self.recovery_target or self.last_waypoint
-        bearing = heading_to(origin, failed) if failed is not None else facing
-        self.navigator.failed_approaches.append((origin, bearing, now + 120))
-        if self.mode == 'mission':
-            self.navigator.avoid_target(now)
-        options = []
-        for step in range(16):
-            direction = facing + step * math.tau / 16
-            target = (origin[0] - math.sin(direction) * 6,
-                      origin[1] + math.cos(direction) * 6, origin[2])
-            if self.navigator.approach_blocked(origin, target, now):
-                continue
-            side = 1 if angle_delta(direction, bearing) > 0 else -1
-            score = abs(angle_delta(direction, facing)) * 2
-            if self.recovery_side and side != self.recovery_side:
-                score += 3
-            if self.recovery_goal is not None:
-                score += math.dist(target[:2], self.recovery_goal[:2]) * .2
-            node = self.navigator.graph.nearest(target, self.navigator.avoided, radius=5)
-            if node is not None and abs(target[2] - node.position[2]) <= 3:
-                score -= 2
-            options.append((score, target, side))
-        if options:
-            _, self.recovery_target, self.recovery_side = min(options)
-        else:
-            self.recovery_target = self.navigator.escape_waypoint(origin, facing, now)
-        self.recovery_best_remaining = math.dist(origin, self.recovery_target)
-        self.recovery_progress_at = now
+    def resume(self, now):
+        if self.paused_at is not None:
+            if self.jump_action and self.jump_action.started is not None:
+                self.jump_action.started += max(0., now - self.paused_at)
+                self.jump_action.grounded_since = None
+            self.paused_at = None
 
     def jump_feedback(self, request_id, result):
         feedback = (request_id, result)
         if request_id and feedback != self.jump_history_feedback:
             self.jump_history_feedback = feedback
             if self.pilot and self.pilot.history and self.pilot.history_session:
-                self.pilot.history.event('jump_result', {'request': request_id, 'result': result,
-                    'recovery': request_id == self.recovery_jump_id})
+                self.pilot.history.event('jump_result', dict(request=request_id, result=result,
+                    recovery=bool(self.jump_action and request_id == self.jump_action.request_id)))
         if request_id is not None and request_id != self.jump_seen_id and result == 'accepted':
             self.jump_seen_id = request_id
-            self.jump_takeoff_event = True
-        if request_id == self.jump_seen_id and result in ('rejected', 'failed', 'cancelled'):
-            self.jump_takeoff_event = False
-            self.jump_takeoff_until = 0.0
-        if request_id == self.recovery_jump_id and request_id is not None:
-            if result in ("rejected", "failed", "cancelled"):
-                self.recovery_jump_failed = True
-            elif result == "airborne":
-                self.recovery_jump_airborne = True
+            if self.jump_action is None:
+                self.jump_action = JumpAction('takeoff', request_id=request_id)
+        if self.jump_action and request_id == self.jump_action.request_id and result in ('failed', 'rejected', 'cancelled'):
+            self.jump_action.phase = 'failed'
 
-    def suspend_progress(self, position, now):
-        """Exclude action time without forgiving the route's accumulated stalls."""
-        resume_at = max(now, self.jump_grace_until)
-        self.origin, self.progress_at = dict(position), resume_at
-        self.recovery_progress_at = resume_at
-        if self.navigator is not None:
-            self.navigator.progress_at = resume_at
-            self.navigator.journey_observed_at = None
-            self.navigator.watchdogs_paused_until = max(now + .1, resume_at)
+    def finish_jump(self, state, now):
+        """Landing breaks ground connections, but preserves the recovery episode."""
+        self.jump_action = self.recovery_jump_request = None
+        self.navigator.break_connection()
+        self.pilot.pause(now)
+        self.pilot.clear_route_history('jump completed')
+        self.pilot.last_position = tuple(state['position'][a] for a in ('x', 'y', 'z'))
+        self.pilot.restore_probe = self.pilot.water_probe = None
+        self.commanded = False
+        self.smooth_turn.reset()
 
     def jump_motion(self, state, now):
-        if self.jump_takeoff_event:
-            self.jump_takeoff_event = False
-            self.jump_takeoff_until = now + 2.1
-        vertical_motion = (abs(state.get('vertical_speed', 0)) > .03
-                           and (self.jump_landing_pending or self.recovery_jump_started is not None
-                                or now < self.jump_takeoff_until))
-        if state.get('in_air', False) or vertical_motion:
-            if self.jump_route_origin is None:
-                self.jump_route_origin = (self.navigator.last_position
-                    or tuple(state['position'][axis] for axis in ('x', 'y', 'z')))
-            self.jump_landing_pending = True
-            self.jump_landing_since = None
-            self.jump_grounded_since = None
-            self.recovery_jump_airborne = True
-            self.suspend_progress(state['position'], now)
-            self.keys.set(self.walk_modifier | {'forward'})
-            return 'obstacle recovery: jumping'
-        if self.jump_landing_pending:
-            if self.jump_landing_since is None:
-                self.jump_landing_since = now
-            landed = state.get('standing', True) and state['ped_state'] in (0, 1)
-            if not landed:
-                self.jump_grounded_since = None
-            elif self.jump_grounded_since is None:
-                self.jump_grounded_since = now
-            settled = landed and now - self.jump_grounded_since >= JUMP_GROUND_SETTLE
-            if not settled and now - self.jump_landing_since < 8:
-                self.suspend_progress(state['position'], now)
-                self.keys.set(self.walk_modifier | {'forward'})
-                return 'obstacle recovery: recovering from landing'
-            self.jump_landing_pending = False
-            self.jump_grace_until = now + JUMP_LANDING_GRACE
-        if now < self.jump_takeoff_until and self.recovery_jump_started is None:
-            self.suspend_progress(state['position'], now)
-            self.keys.set(self.walk_modifier | {'forward'})
-            return 'jumping'
-        if now < self.jump_grace_until:
-            self.suspend_progress(state['position'], now)
-            self.keys.set(self.walk_modifier | {'forward'})
-            return 'obstacle recovery: recovering from landing'
-        if self.jump_route_origin is not None:
-            if self.mode == 'explore':
-                position = tuple(state['position'][axis] for axis in ('x', 'y', 'z'))
-                self.navigator.resume_after_jump(self.jump_route_origin, position,
-                                                 state['heading'], now)
-                self.recovery_target = self.last_waypoint = None
-                self.recovery_jump_started = self.recovery_jump_request = None
-                self.recovery_jump_failed = False
-                self.aligning = False
-                self.smooth_turn.reset()
-                if self.terrain:
-                    self.terrain.reset()
-            self.jump_route_origin = None
-        return None
+        """Back up, approach, take off, land, and settle with bounded waits."""
+        position = tuple(state['position'][a] for a in ('x', 'y', 'z'))
+        airborne = state.get('in_air', False)
+        if self.jump_action is None:
+            if not airborne:
+                return None
+            self.jump_action = JumpAction('airborne', now, position)
+        action = self.jump_action
+        if action.started is None:
+            action.started, action.origin = now, position
+        age = now - action.started
+        grounded = state.get('standing', True) and not airborne and state['ped_state'] in (0, 1)
+        self.pilot.pause(now)
+        self.commanded = False
+        if action.phase == 'failed':
+            self.finish_jump(state, now)
+            return None
+        if airborne or (action.phase in ('takeoff', 'airborne', 'settling') and abs(state.get('vertical_speed', 0)) > .03):
+            action.phase, action.started = 'airborne', now
+        elif action.phase == 'back' and (math.dist(position[:2], action.origin[:2]) >= 1.5 or age >= 1.5):
+            action.phase, action.started = 'approach', now
+        elif action.phase == 'approach' and age >= .25:
+            if grounded:
+                request = control_request()
+                self.recovery_jump_request = request
+                action.request_id = request['id']
+                action.phase, action.started = 'takeoff', now
+            elif age >= 3:
+                self.finish_jump(state, now)
+                return None
+        elif action.phase == 'takeoff' and age >= 2.1:
+            self.finish_jump(state, now)
+            return None
+        elif action.phase == 'airborne':
+            action.phase, action.started = 'settling', now
+        elif action.phase == 'settling':
+            if not grounded:
+                action.grounded_since = None
+            elif action.grounded_since is None:
+                action.grounded_since = now
+            if action.grounded_since is not None and now - action.grounded_since >= JUMP_GROUND_SETTLE:
+                action.phase, action.started = 'grace', now
+            elif age >= 8:
+                self.finish_jump(state, now)
+                return None
+        elif action.phase == 'grace' and age >= JUMP_LANDING_GRACE:
+            self.finish_jump(state, now)
+            return None
+        # Hazard checks also apply during jump setup and landing movement.
+        facing = state.get('camera_heading')
+        facing = state['heading'] if facing is None else facing
+        bearing = facing + math.pi if action.phase == 'back' else facing
+        hazard = self.pilot.water_ahead(position, bearing, now) if not airborne else False
+        if hazard is True:
+            self.finish_jump(state, now)
+            self.pilot.avoid_water(position, bearing, now)
+            self.keys.release()
+            return 'turning away from water'
+        self.keys.set(self.walk_modifier | {'back' if action.phase == 'back' else 'forward'})
+        return {'back': 'obstacle recovery: backing up for jump',
+                'approach': 'obstacle recovery: approaching jump',
+                'takeoff': 'obstacle recovery: jumping', 'airborne': 'obstacle recovery: jumping',
+                'settling': 'obstacle recovery: recovering from landing',
+                'grace': 'obstacle recovery: recovering from landing'}[action.phase]
 
-    def prepare_recovery_jump(self, position, now, state=None):
-        self.suspend_progress(position, now)
-        phase, started, origin = self.recovery_jump_setup
-        if phase == "back":
-            # Bound the retreat even when another obstacle blocks the way.
-            if distance(position, origin) < 1.5 and now - started < 1.5:
-                self.keys.set(self.walk_modifier | {"back"})
-                return "obstacle recovery: backing up for jump"
-            self.recovery_jump_setup = ("forward", now, dict(position))
-        elif now - started >= 0.25 or distance(position, origin) >= 0.5:
-            self.recovery_jump_setup = None
-            if state is not None and (not state.get("standing", True) or state.get("in_air", False)):
-                if now - started < 3:
-                    self.recovery_jump_setup = (phase, started, origin)
-                    self.keys.set(self.walk_modifier | {"forward"})
-                    return "obstacle recovery: waiting for footing before jump"
-                return self.recover(position, now, state)
-            self.recovery_jump_request = control_request()
-            self.recovery_jump_id = self.recovery_jump_request["id"]
-            self.recovery_jump_started = now
-            self.origin, self.progress_at = dict(position), now
-            self.keys.set(self.walk_modifier | {"forward"})
-            return "obstacle recovery: jumping"
-        self.keys.set(self.walk_modifier | {"forward"})
-        return "obstacle recovery: approaching jump"
-
-    def tick_exploration(self, state, enabled, now):
-        """Exploration has one steering owner; legacy route recovery is bypassed."""
-        if state.get('ready') and (state.get('health', 0) <= 0 or state.get('player_state', 0) != 0):
+    def tick(self, state, enabled, mode="free"):
+        self.set_mode(mode)
+        now = time.monotonic()
+        if state.get('ready') and (state.get('health', 0) <= 0 or state.get('player_state', 0) != 0 or state.get('in_vehicle')):
             self.stop()
             self.navigator.reset()
-        if not can_control(state) or state.get('interior', 0):
-            self.keys.release()
-            if self.pilot:
-                self.pilot.pause(now)
-            self.smooth_turn.reset()
-            return 'stopped' if not enabled else 'waiting for active outdoor gameplay'
-        position = state['position']
+        if not can_control(state) or (self.mode == 'explore' and state.get('interior', 0)):
+            self.pause(now)
+            return 'waiting for active outdoor gameplay' if self.mode == 'explore' else 'waiting for active on-foot gameplay'
         if self.manual_direction and now >= self.manual_until:
             self.manual_direction = None
             self.keys.release()
         if self.manual_turn or self.manual_direction:
+            self.resume(now)
             if self.pilot:
                 self.pilot.pause(now)
+            self.commanded = False
             turn, self.manual_turn = self.smooth_turn.nudge(self.manual_turn, now)
             if turn:
                 self.keys.turn(turn)
@@ -384,171 +258,67 @@ class Walking:
             else:
                 self.keys.release()
             return f'stepping {direction}' if direction else 'turning'
+        if (state.get('ped_state', 0) not in (0, 1) and not state.get('in_air')
+                and not state.get('in_water') and self.jump_action is None):
+            self.pause(now)
+            return 'waiting for active on-foot gameplay'
         if self.terrain is None:
             self.keys.release()
-            return 'waiting for terrain sensor; walking paused'
+            return 'waiting for terrain sensor; walking paused' if enabled else 'stopped'
         if self.pilot is None or self.pilot.terrain is not self.terrain:
-            self.pilot = ExplorationPilot(self.terrain, history=self.navigation_history)
-            self.pilot.sync_history(state)
+            self.pilot = WalkingPilot(self.terrain, history=self.navigation_history)
+        position = tuple(state['position'][a] for a in ('x', 'y', 'z'))
+        facing = state.get('camera_heading')
+        facing = state['heading'] if facing is None else facing
+        if self.pilot.observe_state(state):
+            self.jump_action = self.recovery_jump_request = None
+            self.navigator.reset()
+            self.navigator.break_connection()
+            self.commanded = False
+            self.smooth_turn.reset()
         if self.explore_manual_origin is not None:
-            facing = state.get('camera_heading')
-            facing = state['heading'] if facing is None else facing
-            course = self.pilot.course
-            dx = position['x'] - self.explore_manual_origin['x']
-            dy = position['y'] - self.explore_manual_origin['y']
-            bearing = facing if course is None else course
-            departure = max(abs(dx * math.cos(bearing) + dy * math.sin(bearing)),
-                            dx * math.sin(bearing) - dy * math.cos(bearing))
-            if (course is None or abs(angle_delta(facing, course)) >= math.pi / 4
-                    or departure >= 20):
-                self.stop()
-                self.pilot.course = self.pilot.forward_heading = facing
-                self.navigator.reset()
+            self.pilot.relocate(position, facing, 'manual movement completed')
+            self.navigator.reset()
+            self.navigator.break_connection()
             self.explore_manual_origin = None
             self.smooth_turn.reset()
         if not enabled:
-            self.keys.release()
-            self.pilot.pause(now)
+            self.pause(now)
             return 'stopped'
+        self.resume(now)
         jumping = self.jump_motion(state, now)
         if jumping is not None:
-            self.pilot.pause(now)
             return jumping
-        if self.recovery_jump_setup is not None:
-            self.pilot.pause(now)
-            return self.prepare_recovery_jump(position, now, state)
-        if self.recovery_jump_failed:
-            self.recovery_jump_failed = False
-            self.recovery_jump_request = self.recovery_jump_started = None
-        jumps_here = sum(now - when < 300 and distance(position, origin) < 12
-                         and abs(position['z'] - origin['z']) <= 3 for origin, when in self.jump_sites)
-        course, moving, status = self.pilot.tick(state, now, self.navigator.turn,
-                                               can_jump=self.jump_supported and jumps_here < JUMP_LIMIT_PER_FIVE_MINUTES)
-        self.navigator.turn = None
+        target = None
+        if self.mode == 'mission' and self.pilot.phase == 'walking':
+            target = self.navigator.waypoint(position, facing, state.get('interior', 0), now)
+        jumps_here = sum(0 <= now - when < 300 and math.dist(position[:2], origin[:2]) < 12
+                         and abs(position[2] - origin[2]) <= 3 for origin, when in self.jump_sites)
+        if self.mode == 'free' and self.pilot.phase == 'walking' and not self.pilot.water_turn:
+            self.pilot.course = self.pilot.forward_heading = facing
+        previous_changes = self.pilot.route_changes
+        course, moving, status = self.pilot.tick(state, now,
+            can_jump=self.jump_supported and jumps_here < JUMP_LIMIT_PER_FIVE_MINUTES,
+            target=target, commanded=self.commanded)
+        if self.pilot.route_changes != previous_changes and self.mode == 'mission':
+            self.navigator.avoid_target(now)
         if self.pilot.request_jump:
-            self.jump_sites.append((dict(position), now))
-            self.recovery_jump_setup = ('back', now, dict(position))
-            self.pilot.pause(now)
-            return self.prepare_recovery_jump(position, now, state)
-        self.navigator.observe(tuple(state['position'][a] for a in ('x', 'y', 'z')), now)
-        self.navigator.course = course
+            self.jump_sites.append((position, now))
+            self.jump_action = JumpAction('back', now, position)
+            return self.jump_motion(state, now)
+        self.navigator.observe(position, now)
         self.recoveries = self.pilot.stalls
-        facing = state.get('camera_heading')
-        facing = state['heading'] if facing is None else facing
         error = angle_delta(course, facing)
-        # Steering is driven only by the pilot's committed course. Coverage,
-        # short map waypoints and recovery routines cannot issue competing turns.
-        desired = -error * 160 if abs(error) > .025 else 0.
-        turn = self.smooth_turn.step(desired * self.turn_multiplier, now)
+        turn = self.smooth_turn.step((-error * 160 if abs(error) > .025 else 0.) * self.turn_multiplier, now)
         if turn:
             self.keys.turn(turn)
-        self.aligning = not moving and abs(error) >= .65
+        self.aligning = abs(error) > (.65 if self.aligning else 1.0)
+        moving = moving and not self.aligning
+        self.commanded = moving and abs(error) <= .25
         self.keys.set(self.walk_modifier | ({'forward'} if moving else set()))
-        return status
-
-    def tick(self, state, enabled, mode="free"):
-        self.set_mode(mode)
-        mode = self.mode
-        now = time.monotonic()
-        if mode == 'explore':
-            return self.tick_exploration(state, enabled, now)
-        if can_control(state) and enabled:
-            jumping = self.jump_motion(state, now)
-            if jumping is not None:
-                return jumping
-        if self.recovery_jump_failed and can_control(state) and enabled:
-            return self.recover(state["position"], now, state)
-        if self.recovery_jump_started is not None and can_control(state) and enabled:
-            age = now - self.recovery_jump_started
-            airborne = state.get("in_air", False)
-            self.recovery_jump_airborne |= airborne
-            if age < 10 and (airborne or (not self.recovery_jump_airborne and age < 2.1)):
-                self.suspend_progress(state['position'], now)
-                self.keys.set(self.walk_modifier | {"forward"})
-                return "obstacle recovery: jumping"
-            self.recovery_jump_request = self.recovery_jump_started = None
-            self.recovery_jump_id = None
-            self.recovery_target = None
-            self.suspend_progress(state['position'], now)
-        usable = can_control(state) and (state["ped_state"] in (0, 1) or state.get("in_water", False))
-        if not usable:
-            self.stop(preserve_recovery=bool(mode == 'mission' and state.get('ready')
-                      and state.get('health', 0) > 0 and state.get('player_state') == 0
-                      and not state.get('in_vehicle')))
-            return "waiting for active on-foot gameplay"
-        if self.manual_direction and now >= self.manual_until:
-            self.manual_direction = None
-            self.keys.release()
-            self.origin = None
-        manual = mode == "free" and (self.manual_direction or self.manual_turn)
-        if not enabled and not manual:
-            self.stop()
-            return "stopped"
-        position = state["position"]
-        if self.recovery_jump_setup is not None:
-            return self.prepare_recovery_jump(position, now, state)
-        if self.recovery_anchor is not None and distance(position, self.recovery_anchor) >= RECOVERY_ESCAPE_RADIUS:
-            self.recovery_anchor = None
-            self.recovery_attempts = 0
-            self.recovery_goal = None
-            self.recovery_side = 0
-        if self.recovery_target is not None and distance(
-                position, dict(zip(('x', 'y'), self.recovery_target))) <= 1.5:
-            self.recovery_target = None
-            self.origin, self.progress_at = dict(position), now
-        if self.recovery_target is not None:
-            remaining = math.dist(tuple(position[a] for a in ('x', 'y', 'z')), self.recovery_target)
-            if remaining < self.recovery_best_remaining - .5:
-                self.recovery_best_remaining, self.recovery_progress_at = remaining, now
-            elif now - self.recovery_progress_at > 8:
-                return self.recover(position, now, state)
-        status, desired_turn = "walking freely", 0.
-        detouring = self.recovery_target is not None
-        if mode == "mission" or detouring:
-            waypoint = self.recovery_target if detouring else self.navigator.waypoint(
-                tuple(position[a] for a in ('x', 'y', 'z')), state['heading'], state['interior'], now)
-            if waypoint is None:
-                self.plan_detour(position, now, state)
-                waypoint, detouring = self.recovery_target, True
-            if not detouring:
-                self.last_waypoint = waypoint
-            facing = state.get('camera_heading')
-            facing = state['heading'] if facing is None else facing
-            error = angle_delta(heading_to((position['x'], position['y']), waypoint), facing)
-            if abs(error) > 2.6 and self.turn_direction:
-                error = math.copysign(abs(error), self.turn_direction)
-            elif abs(error) > .04:
-                self.turn_direction = 1 if error > 0 else -1
-            else:
-                self.turn_direction = 0
-            desired_turn = -error * 140 if abs(error) > .08 else 0.
-            if not desired_turn:
-                self.smooth_turn.reset()
-            status = 'obstacle recovery: walking around obstacle' if detouring else self.navigator.message
-            self.aligning = abs(error) > (.85 if self.aligning else 1.35)
-        if mode == "free" and not detouring:
-            turn, self.manual_turn = self.smooth_turn.nudge(self.manual_turn, now)
-        else:
-            turn = self.smooth_turn.step(desired_turn * self.turn_multiplier, now)
-        if turn:
-            self.keys.turn(turn)
-        if mode == "free" and (self.manual_direction or not enabled):
-            if self.manual_direction:
-                self.keys.set(self.walk_modifier | {self.manual_direction})
-                return f"stepping {self.manual_direction}"
-            self.keys.release()
-            return "turning" if self.manual_turn else "stopped"
-        if (mode == "mission" or detouring) and self.aligning:
-            self.keys.set(self.walk_modifier)
-            self.origin, self.progress_at = dict(position), now
-            self.navigator.progress_at = now
-            return "aligning with pedestrian path"
-        self.keys.set(self.walk_modifier | {"forward"})
-        if self.origin is None or distance(position, self.origin) >= .8:
-            self.origin, self.progress_at = dict(position), now
-        elif now - self.progress_at > 4:
-            return self.recover(position, now, state)
-        return status
+        if target is not None and moving and self.pilot.phase == 'walking' and status == 'walking: holding clear course':
+            status = self.navigator.message
+        return 'aligning with walking course' if self.aligning else status
 
 
 class Controller:
@@ -581,12 +351,12 @@ class Controller:
         sensor = NativeTerrain(mem)
         swimming = mem.profile.id == 'san_andreas'
         self.movement.terrain = TerrainNavigator(sensor, can_swim=swimming,
-                                                 water=None if swimming else WaterMap(sensor))
+                                                 water=None if swimming else WaterMap(sensor),
+                                                 cautious_water=mem.profile.id == 'gta_iii')
         try:
             self.movement.navigation_history = NavigationHistory(self.state_dir / 'navigation')
         except (OSError, sqlite3.Error) as error:
             logger.warning('Navigation history unavailable: %s', error)
-        self.movement.navigator.open_terrain_chance = .15
         destinations = []
         if graph:
             try:
@@ -623,7 +393,6 @@ class Controller:
         if getattr(args, "mode", None) in MODES:
             self.settings["mode"] = args.mode
         self.limit_settings()
-        self.resume_exploration_heading()
         write_state(self.control_path, self.settings)
         self.saved_at = self.world_at = self.peace_at = self.camera_at = 0.0
         self.bindings_at = float("-inf")
@@ -645,27 +414,6 @@ class Controller:
             self.settings["mode"],
             len(graph.nodes) if graph else 0,
         )
-
-    def resume_exploration_heading(self):
-        """Keep the journey direction through a quick controller handoff."""
-        if self.settings['mode'] != 'explore':
-            return
-        try:
-            previous = read_state(self.state_dir / 'state')
-            heading = (previous.get('navigation', {}).get('steering') or {}).get('forward_heading')
-            if (previous.get('pid') != self.mem.pid or previous.get('game') != self.mem.profile.id
-                    or not 0 <= time.time() - previous.get('updated', 0) <= 30
-                    or type(heading) not in (int, float) or not math.isfinite(heading)):
-                return
-        except (OSError, ValueError, TypeError, sqlite3.Error):
-            return
-        self.movement.set_mode('explore')
-        self.movement.pilot = ExplorationPilot(self.movement.terrain, history=self.movement.navigation_history)
-        self.movement.pilot.forward_heading = heading
-        blocked = (previous.get('navigation', {}).get('steering') or {}).get('blocked_forward_position')
-        if isinstance(blocked, (list, tuple)) and len(blocked) == 3 and all(
-                type(value) in (int, float) and math.isfinite(value) for value in blocked):
-            self.movement.pilot.blocked_forward_position = tuple(blocked)
 
     def limit_settings(self):
         for name in ("protection", "peaceful", "unlock_map", "autosave", "first_person"):
@@ -827,7 +575,8 @@ class Controller:
         )
         navigation.update(
             aligning=movement.aligning,
-            loop_escapes=movement.navigator.loop_escapes,
+            loop_escapes=movement.pilot.route_changes if movement.pilot else 0,
+            phase=movement.jump_action.phase if movement.jump_action else movement.pilot.phase if movement.pilot else 'stopped',
             terrain=movement.terrain.report() if movement.terrain else {'enabled': False},
             steering=movement.pilot.report() if movement.pilot else None,
         )

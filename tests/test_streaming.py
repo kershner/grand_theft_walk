@@ -310,7 +310,7 @@ class PosterTitleTests(StateTestCase):
             self.assertEqual(title, poster_message('starting', 430, now))
             self.assertEqual(title, "Walkin' starting soon: " + remaining)
 
-    def test_closing_title_promises_two_hour_break_even_across_midnight(self):
+    def test_closing_title_uses_generic_break_message(self):
         for next_start in (8200, 100000):
             schedule = {'phase': 'ending', 'next_start_at': next_start}
             with patch('chat.twitch.time.time', return_value=1000):
@@ -318,7 +318,7 @@ class PosterTitleTests(StateTestCase):
             self.assertEqual(self.metadata.request.call_args.kwargs['json']['title'],
                              poster_message('ending', next_start, 1000))
             self.assertEqual(poster_message('ending', next_start, 1000),
-                             "Taking a break!  Back in two hours.")
+                             "Taking a break! Back in a while...")
 
     def test_waiting_title_matches_poster_when_capture_is_missing(self):
         self.metadata.update({}, schedule={'phase': 'starting', 'next_start_at': 100,

@@ -182,6 +182,8 @@ class ExplorationStore:
                        'PRIMARY KEY(scope,name,key)) WITHOUT ROWID')
             db.execute('CREATE TABLE IF NOT EXISTS exploration (scope TEXT PRIMARY KEY, edges TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS trail (id INTEGER PRIMARY KEY, scope TEXT, x REAL, y REAL, z REAL)')
+            if 'connected' not in {row[1] for row in db.execute('PRAGMA table_info(trail)')}:
+                db.execute('ALTER TABLE trail ADD COLUMN connected INTEGER NOT NULL DEFAULT 1')
             db.execute('CREATE INDEX IF NOT EXISTS trail_scope ON trail(scope,id)')
 
     def connect(self):
@@ -190,10 +192,11 @@ class ExplorationStore:
     def load(self):
         with closing(self.connect()) as db:
             row = db.execute('SELECT edges FROM exploration WHERE scope=?', (self.scope,)).fetchone()
+            trail = db.execute('SELECT x,y,z,connected FROM (SELECT id,x,y,z,connected FROM trail WHERE scope=? '
+                               'ORDER BY id DESC LIMIT ?) ORDER BY id', (self.scope, self.trail_limit)).fetchall()
             result = {'recent_edges': json.loads(row[0]) if row else [],
-                      'recent_ground': [list(row) for row in db.execute(
-                          'SELECT x,y,z FROM (SELECT id,x,y,z FROM trail WHERE scope=? '
-                          'ORDER BY id DESC LIMIT ?) ORDER BY id', (self.scope, self.trail_limit))]}
+                      'recent_ground': [list(row[:3]) for row in trail],
+                      'trail_connections': [row[3] for row in trail]}
             for name, key, count in db.execute('SELECT name,key,value FROM counters WHERE scope=?', (self.scope,)):
                 result.setdefault(name, []).append(json.loads(key) + [count])
             return result
@@ -217,14 +220,16 @@ class ExplorationStore:
                        (self.scope, json.dumps([list(a+b) for a,b in recent_edges])))
             if recent_ground.cleared:
                 db.execute('DELETE FROM trail WHERE scope=?', (self.scope,))
-            db.executemany('INSERT INTO trail(scope,x,y,z) VALUES (?,?,?,?)',
-                           [(self.scope, *point) for point in recent_ground.pending])
+            db.executemany('INSERT INTO trail(scope,x,y,z,connected) VALUES (?,?,?,?,?)',
+                           [(self.scope, *point, connected) for point, connected in
+                            zip(recent_ground.pending, recent_ground.pending_connections)])
             db.execute('DELETE FROM trail WHERE scope=? AND id NOT IN '
                        '(SELECT id FROM trail WHERE scope=? ORDER BY id DESC LIMIT ?)',
                        (self.scope, self.scope, self.trail_limit))
         for name, keys in batches.items():
             counters[name].pending.difference_update(keys)
         recent_ground.pending.clear()
+        recent_ground.pending_connections.clear()
         recent_ground.cleared = False
 
 

@@ -42,14 +42,23 @@ def closest_point_on_segment(position, start, end):
 class RecentTrail(deque):
     """Bounded long-term trail with nearby-segment lookups and pending SQL rows."""
 
-    def __init__(self, points=(), *, limit=RECENT_TRAIL_POINTS):
+    def __init__(self, points=(), *, limit=RECENT_TRAIL_POINTS, connections=None):
         super().__init__(maxlen=limit)
         self.cells = defaultdict(dict)
         self.serial = 0
         self.pending = deque(maxlen=limit)
+        self.pending_connections = deque(maxlen=limit)
         self.cleared = False
-        self.extend(points)
+        self.boundary = True
+        if connections is None:
+            self.extend(points)
+        else:
+            for point, connected in zip(points, connections):
+                if not connected:
+                    self.break_connection()
+                self.append(point)
         self.pending.clear()
+        self.pending_connections.clear()
 
     @staticmethod
     def cell(point):
@@ -57,7 +66,8 @@ class RecentTrail(deque):
 
     def append(self, point):
         point = tuple(point)
-        previous = self[-1] if self else point
+        previous = self[-1] if self and not self.boundary else point
+        self.boundary = False
         if len(self) == self.maxlen:
             key = self.cell(self[0])
             self.cells[key].pop(self.serial - len(self))
@@ -75,6 +85,10 @@ class RecentTrail(deque):
         self.cells[self.cell(point)][self.serial] = (previous, point)
         self.serial += 1
         self.pending.append(point)
+        self.pending_connections.append(previous != point)
+
+    def break_connection(self):
+        self.boundary = True
 
     def extend(self, points):
         for point in points:
@@ -84,7 +98,9 @@ class RecentTrail(deque):
         super().clear()
         self.cells.clear()
         self.pending.clear()
+        self.pending_connections.clear()
         self.serial = 0
+        self.boundary = True
         self.cleared = True
 
     def near(self, target):
@@ -162,18 +178,27 @@ class WalkingSpeed:
         self.last_correction = float('-inf')
         self.heading = self.travel_heading = None
         self.sliding = False
+        self.origin = None
+        self.stalled_for = 0.
+        self.motion_at = None
+        self.target = None
+        self.best_remaining = math.inf
+        self.target_idle = 0.
 
     @property
     def threshold(self):
         return self.expected * .55
 
     def pause(self):
+        self.origin = None
+        self.stalled_for = 0.
+        self.motion_at = None
         self.samples.clear()
         self.speed = None
         self.heading = self.travel_heading = None
         self.sliding = False
 
-    def observe(self, position, now, heading=None):
+    def observe(self, position, now, heading=None, *, sliding_threshold=math.pi / 12):
         if self.heading is not None and heading is not None and abs(angle_delta(heading, self.heading)) > .25:
             self.pause()
         if self.samples:
@@ -208,19 +233,79 @@ class WalkingSpeed:
             self.sliding = (distance(start, end) / duration >= .2
                 and recent_duration > 0
                 and distance(recent[0][1], end) / recent_duration >= .2
-                and abs(angle_delta(self.travel_heading, heading)) >= math.pi / 6
-                and abs(angle_delta(heading_to(recent[0][1], end), heading)) >= math.pi / 6)
+                and abs(angle_delta(self.travel_heading, heading)) >= sliding_threshold
+                and abs(angle_delta(heading_to(recent[0][1], end), heading)) >= sliding_threshold)
+            if self.sliding:
+                # The full window can mix the approach with wall contact.
+                # The recent direction estimates the actual wall tangent.
+                self.travel_heading = heading_to(recent[0][1], end)
         if not self.sliding and max(.65, self.expected * .75) <= self.speed <= 3:
             self.normal.append(self.speed)
             self.expected = sorted(self.normal)[len(self.normal) // 2]
-        # A complete stall retains the existing jump/turn recovery. Slow sliding
-        # gets only the gentle turn, with another full window before trying again.
+        # A complete stall retains jump/turn recovery. Sliding aligns the pilot
+        # with measured travel, with a full window before another correction.
         if ((self.sliding or (.2 <= self.speed < self.threshold and .2 <= recent_speed < self.threshold))
                 and now - self.last_correction >= 4):
             self.last_correction = now
             self.samples.clear()
             return True
         return False
+
+    def motion(self, position, now, heading, *, commanded, target=None, wall_following=False):
+        """Classify only time spent walking in the commanded direction.
+
+        Target progress survives pauses and recovery actions; physical-stall
+        samples do not. A changed waypoint is a new target, not a new episode.
+        """
+        if not commanded:
+            self.pause()
+            return None
+        dt = 0. if self.motion_at is None else now - self.motion_at
+        if dt < 0 or dt > 1:
+            self.pause()
+            dt = 0.
+        self.motion_at = now
+        if self.origin is None or distance(position, self.origin) >= .65:
+            self.origin, self.stalled_for = position, 0.
+        else:
+            self.stalled_for += dt
+        if target is not None:
+            remaining = math.dist(position, target)
+            if target != self.target or remaining < self.best_remaining - .5:
+                self.target, self.best_remaining, self.target_idle = target, remaining, 0.
+            else:
+                self.target_idle += dt
+        correction = self.observe(position, now, heading,
+            sliding_threshold=.06 if wall_following else math.pi / 12)
+        if correction:
+            return 'sliding' if self.sliding else 'slow'
+        if self.stalled_for >= 3 or (target is not None and self.target_idle >= 10):
+            self.origin, self.stalled_for, self.target_idle = position, 0., 0.
+            return 'blocked'
+        return None
+
+
+@dataclass
+class RecoveryEpisode:
+    """One obstacle attempt, kept across detours, jumps and pauses."""
+    origin: tuple
+    heading: float
+    started: float
+    goal: tuple = None
+    attempts: int = 0
+    side: int = -1
+    healthy_since: float = None
+
+    def succeeded(self, position, active_time, healthy):
+        dx, dy = position[0] - self.origin[0], position[1] - self.origin[1]
+        useful = (-dx * math.sin(self.heading) + dy * math.cos(self.heading) >= 3
+                  if self.goal is None else
+                  math.dist(self.origin, self.goal) - math.dist(position, self.goal) >= 3)
+        if not healthy or not useful or math.hypot(dx, dy) < 8:
+            self.healthy_since = None
+        elif self.healthy_since is None:
+            self.healthy_since = active_time
+        return self.healthy_since is not None and active_time - self.healthy_since >= 3
 
 
 def read_area(data, area):
