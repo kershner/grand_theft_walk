@@ -216,17 +216,19 @@ async function pollSchedule() {
     const section = document.getElementById('schedule');
     section.hidden = !data.phase;
     if (!data.phase) return;
-    document.querySelector('header .subtitle').textContent = '2 hours live · 2 hours off';
+    document.querySelector('header .subtitle').textContent = '2 hours walking · opening and closing posters';
     const names = {san_andreas: 'San Andreas', vice_city: 'Vice City', gta_iii: 'GTA III'};
     const stale = Date.now() / 1000 - data.updated > 45;
     const labels = {live: `LIVE · ${names[data.game]}`, break: 'OFFLINE · Taking a break',
-                    overnight: 'Offline for the night', preparing: 'Broadcast delayed'};
+                    overnight: 'Offline for the night', preparing: 'Preparing broadcast',
+                    starting: `LIVE · Starting soon · ${names[data.game]}`,
+                    ending: `LIVE · Taking a break · ${names[data.game]}`};
     document.getElementById('schedule-phase').textContent = stale ? 'Connection lost' : labels[data.phase];
     document.getElementById('schedule-countdown').textContent = stale ? '' : data.countdown;
     const start = new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York',
       weekday: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short'});
     document.getElementById('schedule-start').textContent = data.phase === 'live' ? '' :
-      `Up next: ${names[data.game]} · ${start.format(new Date(data.deadline * 1000))}`;
+      `Up next: ${names[data.phase === 'ending' ? data.next_game : data.game]} · ${start.format(new Date(data.deadline * 1000))}`;
     document.getElementById('schedule-sync').textContent = data.twitch.error ?
       'Twitch schedule update pending: ' + data.twitch.error : '';
   } catch (error) {

@@ -509,15 +509,18 @@ class ExplorationPilot:
         self.slow_turns = 0
         self.sliding_turns = 0
         self.journey = deque(maxlen=721)
-        self.abandoned_courses = deque(maxlen=24)
-        self.journey_time = self.journey_distance = 0.
+        if not hasattr(self, 'route_history'):
+            self.wall_failures = []
+            self.abandoned_courses = deque(maxlen=24)
+            self.journey_time = self.journey_distance = 0.
+            self.route_history = deque()
+            self.route_cells = defaultdict(dict)
+            self.last_route_change_time = self.last_route_change_distance = float('-inf')
+            self.route_changes = 0
         self.journey_observed_at = None
-        self.route_history = deque()
-        self.route_cells = defaultdict(dict)
+        self.route_boundary = True
         self.repeat_match = None
         self.repeat_started_distance = self.repeated_distance = 0.
-        self.last_route_change_time = self.last_route_change_distance = float('-inf')
-        self.route_changes = 0
         self.route_change_reason = None
         self.status = 'walking: holding clear course'
         if attached:
@@ -533,33 +536,37 @@ class ExplorationPilot:
         self.walking_speed.pause()
 
     def clear_route_history(self, reason='discontinuous movement'):
-        self.route_history.clear()
-        self.route_cells.clear()
+        # Break the walking connection, retaining earlier lives for comparison.
+        self.route_boundary = True
         self.repeat_match = None
         self.repeated_distance = 0.
         if self.history and self.history_session:
             self.history.new_segment(reason)
 
     def sync_history(self, state):
-        """Resume only the same live player; save metadata with each batch."""
+        """Retain routes across player respawns within the same running game."""
         if not self.history or not state.get('pid') or not state.get('identity'):
             return
         if time.monotonic() < self.history_retry_at:
             return
-        session = f"{state['pid']}:{state['identity']}"
+        session = str(state['pid'])
         try:
             if session != self.history_session:
                 if self.history_session:
                     self.save_history(force=True)
                     self.clear_route_history('player identity changed')
+                    self.route_history.clear()
+                    self.route_cells.clear()
                     self.journey.clear()
                     self.journey_observed_at = None
                     self.journey_time = self.journey_distance = 0.
+                    self.course = self.forward_heading = None
+                    self.wall_failures = []
                 metadata, rows = self.history.start(session)
                 self.history_session = session
                 current = tuple(state['position'][axis] for axis in ('x', 'y', 'z'))
-                if rows and math.dist(current, rows[-1][1]) > 20:
-                    metadata, rows = {}, []
+                displaced = rows and math.dist(current, rows[-1][1]) > 20
+                if displaced:
                     self.history.new_segment('position changed during controller handoff')
                 for key in ('journey_time', 'journey_distance', 'forward_heading', 'course',
                             'route_changes', 'last_route_change_time', 'last_route_change_distance',
@@ -567,9 +574,12 @@ class ExplorationPilot:
                     if key in metadata:
                         setattr(self, key, metadata[key])
                 self.abandoned_courses = deque(metadata.get('abandoned_courses', ()), maxlen=24)
+                self.wall_failures = metadata.get('wall_failures', [])
                 for row in rows:
                     self.route_history.append(row)
                     self.route_cells[self.route_cell(row[1])][row[2]] = row
+                if displaced:
+                    self.course = self.forward_heading = None
                 self.history.event('controller_attached', {'resumed_points': len(rows),
                     'algorithm': 'route_overlap_v2', 'history_seconds': 3600,
                     'overlap_distance': 80, 'minimum_separation': 120,
@@ -589,6 +599,7 @@ class ExplorationPilot:
             if math.isfinite(getattr(self, key)):
                 metadata[key] = getattr(self, key)
         metadata['abandoned_courses'] = list(self.abandoned_courses)
+        metadata['wall_failures'] = self.wall_failures
         self.history.flush(metadata, force=force)
 
     @staticmethod
@@ -609,7 +620,10 @@ class ExplorationPilot:
             del bucket[row[2]]
             if not bucket:
                 del self.route_cells[self.route_cell(row[1])]
-        if not history:
+        if not history or self.route_boundary:
+            self.route_boundary = False
+            if history:
+                self.journey_distance += .001  # Unique index across non-walked boundaries.
             history.append((self.journey_time, position, self.journey_distance, None))
             self.route_cells[self.route_cell(position)][self.journey_distance] = history[-1]
             if self.history and self.history_session:
@@ -665,7 +679,7 @@ class ExplorationPilot:
         self.history.sample(row, heading=getattr(self, 'observed_facing', None), course=self.course,
                             forward_heading=self.forward_heading, flags=getattr(self, 'motion_flags', 0))
 
-    def replan_if_looping(self, position, facing, now):
+    def replan_if_looping(self, position, facing, now, *, blocked=False):
         """Detect revisited ground and confinement using active walking time."""
         elapsed = 0 if self.journey_observed_at is None else now - self.journey_observed_at
         self.journey_observed_at = now
@@ -674,11 +688,10 @@ class ExplorationPilot:
         if elapsed < 0 or elapsed > 2 or step > 20:
             self.journey.clear()  # Pauses/teleports are not walked connections.
             self.clear_route_history()
-            self.journey_distance = 0.
             previous = None
         else:
             self.journey_time += elapsed
-        if previous and self.journey_time - previous[0] < .5:
+        if not blocked and previous and self.journey_time - previous[0] < .5:
             return False
         self.journey_distance += step if previous else 0.
         self.journey.append((self.journey_time, position, self.journey_distance))
@@ -689,9 +702,12 @@ class ExplorationPilot:
         confined = (self.journey_time - recent[0][0] >= 60
                     and all(math.dist(position[:2], point[:2]) < 12
                             for _, point, _ in recent))
-        if not loop and not confined:
+        if not blocked and not loop and not confined:
             return False
         self.abandoned_courses.append((position, self.forward_heading, self.journey_time))
+        if blocked:
+            self.abandoned_courses.append((position, facing, self.journey_time))
+            self.wall_failures = []
         self.abandoned_courses = deque(
             (item for item in self.abandoned_courses if self.journey_time - item[2] < 1800),
             maxlen=24)
@@ -706,7 +722,7 @@ class ExplorationPilot:
                             if abs(position[2] - point[2]) <= 2.5)
             failed = sum(100 * max(0., 1 - abs(angle_delta(bearing, heading)) / (math.pi / 3))
                          for origin, heading, _ in self.abandoned_courses
-                         if math.dist(origin[:2], position[:2]) < 30)
+                         if math.dist(origin[:2], position[:2]) < 30 and abs(origin[2] - position[2]) <= 3)
             turn = abs(angle_delta(bearing, facing))
             return (failed >= 50, turn > math.pi / 2 + .01, turn, retracing + failed)
 
@@ -715,7 +731,8 @@ class ExplorationPilot:
         self.course = self.forward_heading = min(ranked)[1]
         self.route_changes += 1
         self.turns += 1
-        self.route_change_reason = 'repeated route' if loop else 'confined for 60 seconds'
+        self.route_change_reason = ('repeated wall failures' if blocked else
+                                    'repeated route' if loop else 'confined for 60 seconds')
         if self.history and self.history_session:
             self.history.event('route_abandoned', {
                 'reason': self.route_change_reason, 'position': position,
@@ -737,6 +754,26 @@ class ExplorationPilot:
         self.distance_since_recovery = 0.
         self.progress_origin, self.progress_at = position, now
         return True
+
+    def departure_course(self, position, facing):
+        """Use earlier lives to avoid taking the same hospital exit again."""
+        nearby = [point for _, point, _, bearing in self.route_history
+                  if bearing is not None and abs(position[2] - point[2]) <= 2.5
+                  and math.dist(position[:2], point[:2]) <= 30]
+        if not nearby and not self.abandoned_courses:
+            return facing
+
+        def score(bearing):
+            probes = [(position[0] - math.sin(bearing) * length,
+                       position[1] + math.cos(bearing) * length) for length in (4, 8, 16, 24)]
+            reuse = sum(max(0., 6 - math.dist(probe, point[:2]))
+                        for probe in probes for point in nearby)
+            failed = any(math.dist(p[:2], position[:2]) < 30 and abs(p[2] - position[2]) <= 3
+                         and abs(angle_delta(bearing, h)) < math.pi / 3
+                         for p, h, _ in self.abandoned_courses)
+            return (failed, round(reuse, 3), abs(angle_delta(bearing, facing)))
+
+        return min((facing + step * math.pi / 6 for step in range(-5, 7)), key=score)
 
     def water_ahead(self, position, facing, now):
         water = self.terrain.water
@@ -793,9 +830,9 @@ class ExplorationPilot:
         self.motion_flags = (int(bool(state.get('in_water'))) | int(bool(state.get('standing', True))) << 1
                              | int(bool(state.get('in_air'))) << 2)
         if self.course is None:
-            self.course = facing
+            self.course = self.departure_course(position, facing)
             if self.forward_heading is None:
-                self.forward_heading = facing
+                self.forward_heading = self.course
         if turn is not None:
             self.course = facing + {'left': math.pi / 2, 'right': -math.pi / 2, 'forward': 0}[turn]
             self.forward_heading = self.course
@@ -824,6 +861,16 @@ class ExplorationPilot:
             if self.distance_since_recovery >= 8:
                 self.attempts = 0
         if slow or (moved < .65 and now - self.progress_at >= 3):
+            self.wall_failures = [(p, h, t) for p, h, t in self.wall_failures
+                                  if self.journey_time - t < 120][-31:]
+            self.wall_failures.append((position, self.forward_heading, self.journey_time))
+            failures = sum(math.dist(p[:2], position[:2]) < 30 and abs(p[2] - position[2]) <= 3
+                           and abs(angle_delta(h, self.forward_heading)) < .35 for p, h, _ in self.wall_failures)
+            if failures >= 3:
+                self.replan_if_looping(position, facing, now, blocked=True)
+                self.walking_speed.pause()
+                self.status = 'exploring: abandoned route after repeated wall failures'
+                return self.course, True, self.status
             self.stalls += int(not slow)
             self.slow_turns += int(slow)
             self.sliding_turns += int(sliding)

@@ -1,0 +1,202 @@
+"""Reproduce the poster backgrounds in an already configured OBS collection.
+
+Run on the OBS computer: venv/Scripts/python.exe -m streaming.obs [--check]
+"""
+
+import argparse
+import json
+import math
+import time
+from datetime import datetime
+from pathlib import Path
+
+import obsws_python
+
+from core.config import BroadcastSchedule, load_parameters
+from games import ACTIVE_GAMES, ROOT
+
+
+POSTERS = {game: f"{game}_poster_2560x1440.png" for game in ACTIVE_GAMES}
+
+
+def poster_scene(game):
+    return f"GTW Poster - {game}"
+
+
+def poster_message(phase, next_start_at=None, now=None):
+    now = time.time() if now is None else now
+    if phase == 'starting':
+        if next_start_at is None:
+            raise ValueError('The opening countdown requires the scheduled gameplay start time.')
+        remaining = max(0, math.ceil(next_start_at - now))
+        minutes, seconds = divmod(remaining, 60)
+        return f"Walkin starting soon: {minutes}m{seconds:02d}s"
+    if phase == 'ending':
+        zone = BroadcastSchedule.ZONE
+        today = datetime.fromtimestamp(now, zone).date()
+        next_day = datetime.fromtimestamp(next_start_at, zone).date()
+        return "Taking a break!  Back " + ('tomorrow.' if next_day > today else 'in two hours.')
+    return ''
+
+
+def configure_posters(client, plan, *, check=False):
+    """Dedicated poster scenes keep gameplay and its audio off the holding screens."""
+    scenes = {row['sceneName'] for row in client.get_scene_list().scenes}
+    inputs = {row['inputName']: row for row in client.get_input_list().inputs}
+    kinds = client.get_input_kind_list(False).input_kinds
+    text_kinds = sorted(kind for kind in kinds if kind.startswith('text_gdiplus'))
+    if not text_kinds:
+        raise ValueError('OBS Text (GDI+) source is required for the poster messages.')
+    for row in plan:
+        name = f"GTW Status - {row['game']}"
+        if name in scenes or (name in inputs and not inputs[name]['inputKind'].startswith('text_gdiplus')):
+            raise ValueError(f'OBS source name {name!r} is already in use.')
+        if poster_scene(row['game']) in inputs or poster_scene(row['game']) in {r['scene'] for r in plan}:
+            raise ValueError('A managed poster scene name is already in use by a game source.')
+    if check:
+        return
+    for row in plan:
+        scene, name = poster_scene(row['game']), f"GTW Status - {row['game']}"
+        if scene not in scenes:
+            client.create_scene(scene)
+        items = client.get_scene_item_list(scene).scene_items
+        posters = [item for item in items if item['sourceName'] == row['source']]
+        item_id = (posters[0]['sceneItemId'] if posters else
+                   client.create_scene_item(scene, row['source'], True).scene_item_id)
+        client.set_scene_item_index(scene, item_id, 0)
+        background = next(item for item in client.get_scene_item_list(row['scene']).scene_items
+                          if item['sceneItemId'] == row['item_id'])
+        keys = ('positionX', 'positionY', 'rotation', 'alignment', 'boundsAlignment',
+                'boundsType', 'boundsWidth', 'boundsHeight', 'cropLeft', 'cropRight',
+                'cropTop', 'cropBottom', 'scaleX', 'scaleY')
+        client.set_scene_item_transform(scene, item_id,
+                                        {key: background['sceneItemTransform'][key] for key in keys})
+        client.set_scene_item_locked(scene, item_id, True)
+        client.set_scene_item_enabled(scene, item_id, True)
+        width, height = row['canvas']
+        # Text size and inset scale with the OBS base canvas; anchor its bottom right.
+        settings = {'text': '', 'read_from_file': False, 'color': 0xFFFFFF, 'opacity': 100,
+                    'bk_opacity': 0, 'outline': True, 'outline_color': 0,
+                    'outline_size': 2, 'outline_opacity': 100,
+                    'font': {'face': 'Arial', 'size': round(height / 36), 'flags': 1},
+                    'align': 'right', 'valign': 'bottom', 'extents': False, 'vertical': False}
+        statuses = [item for item in items if item['sourceName'] == name]
+        if name not in inputs:
+            text_id = client.create_input(scene, name, text_kinds[-1], settings, True).scene_item_id
+        else:
+            text_id = (statuses[0]['sceneItemId'] if statuses else
+                       client.create_scene_item(scene, name, True).scene_item_id)
+            client.set_input_settings(name, settings, True)
+        client.set_scene_item_transform(scene, text_id, {
+            'positionX': width - width / 60, 'positionY': height - height / 45,
+            'alignment': 10, 'rotation': 0.0, 'scaleX': 1.0, 'scaleY': 1.0,
+            'boundsType': 'OBS_BOUNDS_NONE',
+            'cropLeft': 0, 'cropRight': 0, 'cropTop': 0, 'cropBottom': 0})
+        client.set_scene_item_index(scene, text_id, len(client.get_scene_item_list(scene).scene_items) - 1)
+        client.set_scene_item_locked(scene, text_id, True)
+        client.set_scene_item_enabled(scene, text_id, True)
+
+
+def configure_backgrounds(client, settings, *, root=ROOT, check=False):
+    """Preflight every target before making changes; only manage named posters."""
+    if settings.get("backgrounds", True) is False:
+        return []
+    host = settings.get("host", "127.0.0.1")
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError("Run background setup on the OBS computer with OBS.host set to localhost; image paths are local to OBS.")
+    scenes = settings.get("scenes", {})
+    if not scenes:
+        return []
+    collection = client.get_scene_collection_list().current_scene_collection_name
+    expected = settings.get("scene_collection")
+    if expected and collection != expected:
+        raise ValueError(f"Select the OBS scene collection {expected!r} before setting up backgrounds (current: {collection!r}).")
+    available = {row["sceneName"] for row in client.get_scene_list().scenes}
+    inputs = {row["inputName"]: row for row in client.get_input_list().inputs}
+    video = client.get_video_settings()
+    transform = {"positionX": 0.0, "positionY": 0.0, "rotation": 0.0,
+                 "alignment": 5, "boundsAlignment": 0,
+                 "boundsType": "OBS_BOUNDS_SCALE_OUTER",
+                 "boundsWidth": video.base_width, "boundsHeight": video.base_height,
+                 "cropLeft": 0, "cropRight": 0, "cropTop": 0, "cropBottom": 0,
+                 "scaleX": 1.0, "scaleY": 1.0}
+    plan = []
+    for game, scene in scenes.items():
+        if game not in POSTERS:
+            raise ValueError(f"Unknown background game: {game}")
+        if scene not in available:
+            raise ValueError(f"OBS scene {scene!r} is missing; create the game scenes first.")
+        path = Path(root).resolve() / "misc" / POSTERS[game]
+        if not path.is_file():
+            raise ValueError(f"Missing background: {path}. Copy the misc folder with the application.")
+        # Reject incomplete/wrong-size files without requiring an imaging library.
+        header = path.read_bytes()[:24]
+        if (header[:8] != b"\x89PNG\r\n\x1a\n" or len(header) != 24
+                or (int.from_bytes(header[16:20], "big"), int.from_bytes(header[20:24], "big")) != (2560, 1440)):
+            raise ValueError(f"Background must be a 2560 x 1440 PNG: {path}")
+        name = f"GTW Background - {game}"
+        if name in inputs and inputs[name]["inputKind"] != "image_source":
+            raise ValueError(f"OBS source name {name!r} is already used by a non-image input.")
+        items = client.get_scene_item_list(scene).scene_items
+        matches = [row for row in items if row["sourceName"] == name]
+        if len(matches) > 1:
+            raise ValueError(f"Multiple copies of {name!r} exist in {scene!r}; remove the extra copies first.")
+        plan.append({"game": game, "scene": scene, "source": name, "file": str(path),
+                     "item_id": matches[0]["sceneItemId"] if matches else None,
+                     "existing_input": name in inputs,
+                     "canvas": [video.base_width, video.base_height]})
+    if len({row["scene"] for row in plan}) != len(plan):
+        raise ValueError("Each game's background needs its own OBS scene.")
+    configure_posters(client, plan, check=True)
+    if check:
+        return plan
+    for row in plan:
+        scene, name, item_id = row["scene"], row["source"], row["item_id"]
+        image_settings = {"file": row["file"], "unload": False}
+        if not row["existing_input"]:
+            item_id = client.create_input(scene, name, "image_source", image_settings, False).scene_item_id
+        else:
+            if item_id is None:
+                item_id = client.create_scene_item(scene, name, False).scene_item_id
+            # Move behind footage before changing an existing visible source.
+            client.set_scene_item_index(scene, item_id, 0)
+            client.set_input_settings(name, image_settings, True)
+        client.set_scene_item_index(scene, item_id, 0)
+        client.set_scene_item_transform(scene, item_id, transform)
+        client.set_scene_item_locked(scene, item_id, True)
+        client.set_scene_item_enabled(scene, item_id, True)
+        row["item_id"] = item_id
+        actual = next(item for item in client.get_scene_item_list(scene).scene_items
+                      if item["sceneItemId"] == item_id)
+        if (actual["sceneItemIndex"] != 0 or not actual["sceneItemEnabled"]
+                or not actual["sceneItemLocked"]):
+            raise RuntimeError(f"OBS did not confirm background placement in {scene!r}.")
+        if client.get_input_settings(name).input_settings.get("file") != row["file"]:
+            raise RuntimeError(f"OBS did not confirm the background file in {scene!r}.")
+        actual_transform = actual["sceneItemTransform"]
+        if any(actual_transform.get(key) != value for key, value in transform.items()):
+            raise RuntimeError(f"OBS did not confirm background scaling in {scene!r}.")
+    configure_posters(client, plan)
+    return plan
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--parameters", type=Path, default=ROOT / "parameters.json")
+    parser.add_argument("--check", action="store_true", help="Show the planned setup without changing OBS")
+    args = parser.parse_args()
+    settings = load_parameters(args.parameters, reimport=True).get("OBS", {})
+    client = obsws_python.ReqClient(host=settings.get("host", "127.0.0.1"),
+                                   port=settings.get("port", 4455),
+                                   password=settings.get("password", ""), timeout=10)
+    try:
+        print(json.dumps(configure_backgrounds(client, settings, check=args.check), indent=2))
+    finally:
+        client.disconnect()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, RuntimeError) as error:
+        raise SystemExit(str(error)) from None

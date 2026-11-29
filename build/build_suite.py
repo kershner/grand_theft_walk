@@ -157,6 +157,10 @@ def build(keep_stage=False):
     # The packaged regression tests also exercise the builder's validation helpers.
     for name in ("Start Grand Theft Walk.cmd", "requirements.txt", "parameters.example.json", "tests/native_terrain.c"):
         copy_file(ROOT / name, stage / name)
+    for game in GAMES:
+        filename = f"{game}_poster_2560x1440.png"
+        copy_file(ROOT / "misc" / filename, stage / "misc" / filename)
+    copy_file(ROOT / "misc/artwork_manifest.json", stage / "misc/artwork_manifest.json")
     for name in ("__init__.py", "build_suite.py", "setup/__init__.py", "setup/setup.py",
                  "setup/Setup.cmd", "setup/Setup.ps1", "native/build.ps1",
                  "native/save_bridge.c", "native/save_request.c", "native/save_shared.h",

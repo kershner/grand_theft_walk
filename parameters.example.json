@@ -1,6 +1,7 @@
 {
   "MODE": "dev",
   "SCHEDULE": {
+    "poster_minutes": 5,
     "twitch_calendar": false
   },
   "ROTATION": {
@@ -20,6 +21,7 @@
   "TWITCH_BOT_LOGIN": "",
   "STARTUP_TIMEOUT": 600,
   "OBS": {
+    "backgrounds": true,
     "executable": "C:/Program Files/obs-studio/bin/64bit/obs64.exe",
     "host": "127.0.0.1",
     "port": 4455,

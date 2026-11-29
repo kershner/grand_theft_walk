@@ -38,7 +38,7 @@ REFRESH_INTERVAL = 300
 
 def offline_title(schedule, now=None):
     now = time.time() if now is None else now
-    game = schedule.get('next_game') if schedule.get('phase') == 'live' else schedule.get('game')
+    game = schedule.get('next_game') if schedule.get('phase') in ('live', 'ending') else schedule.get('game')
     title = get_game(game).title
     zone = ZoneInfo('America/New_York')
     start = datetime.fromtimestamp(schedule['next_start_at'], zone)

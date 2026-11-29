@@ -53,7 +53,7 @@ def create_app(state_dir=None, start_runtime=True, game="san_andreas", schedule_
                 pass
         return jsonify({'phase': schedule.get('phase'), 'game': schedule.get('game'),
                         'countdown': schedule_countdown(schedule),
-                        'deadline': schedule.get('deadline') if schedule.get('phase') == 'live' else schedule.get('next_start_at'),
+                        'deadline': schedule.get('next_start_at'), 'next_game': schedule.get('next_game'),
                         'updated': schedule.get('updated'), 'reason': schedule.get('reason'),
                         'twitch': sync})
 

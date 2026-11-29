@@ -18,6 +18,7 @@ from core.config import BroadcastSchedule, load_parameters, select_game, twitch_
 from core.files import StateStore, write_state, read_state, state_exists, delete_state
 from core.runtime import WalkerControl, chat_ready, configure_logging
 from games import ACTIVE_GAMES, ROOT, get_game
+from streaming.obs import configure_backgrounds, poster_scene, poster_message
 
 
 logger = logging.getLogger(__name__)
@@ -75,7 +76,7 @@ def main(argv=None):
     parser.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     args.parameters = args.parameters.resolve()
-    params = load_parameters(args.parameters)
+    params = load_parameters(args.parameters, reimport=True)
     mode = args.mode or params.get("MODE", "dev")
     mode = "prod" if mode == "twitch" else mode
     if mode not in ("dev", "prod"):
@@ -186,23 +187,8 @@ class ManagedGames:
             write_state(path, dict(settings, walking=enabled))
 
     def close(self):
-        """Close the scheduled game once its broadcast has ended."""
-        if self.active is None:
-            return
-        control = self.active
-        pid = control.snapshot()['pid']
-        path = control.state_dir / 'control'
-        write_state(path, dict(read_state(path), walking=False, quit=True))
-        # Let the controller release inputs and save progress before closing GTA.
-        time.sleep(1)
-        try:
-            process = psutil.Process(pid)
-            if Path(process.exe()) != control.game.install_dir / control.game.executable:
-                raise RuntimeError('The scheduled game process has changed.')
-            process.terminate()
-            process.wait(timeout=10)
-        except psutil.NoSuchProcess:
-            pass
+        """Park the game between broadcasts; its process and controller stay alive."""
+        self.walking(False)
         self.active = None
 
 
@@ -328,7 +314,7 @@ def run_session(params, parameters_path, game, mode='prod'):
                     future = None
                 for index, service in enumerate(services):
                     if service.poll() is not None and now >= service_retry_at.get(index, 0):
-                        if schedule.data['phase'] == 'live':
+                        if schedule.data['phase'] in ('live', 'starting', 'ending'):
                             publish_offline(schedule.data['game'], now + schedule.BREAK_SECONDS)
                             if obs is not None:
                                 obs.stop_stream()
@@ -371,19 +357,43 @@ def run_session(params, parameters_path, game, mode='prod'):
                                     ending_update.result()
                                 except Exception:
                                     logger.error('Twitch title update failed; chat will retry while offline.')
+                            games.close()
+                            if now >= schedule.data['deadline'] or monotonic - live_started >= schedule.LIVE_SECONDS:
+                                schedule.ending(time.time())
+                                if obs is not None:
+                                    obs.show_poster(schedule.data['game'], 'ending', schedule.data['next_start_at'])
+                            else:
+                                if obs is not None:
+                                    obs.stop_stream()
+                                schedule.data['obs_managed'] = False
+                                schedule.interrupt(time.time(), 'Midnight cutoff; retrying a full session tomorrow')
+                    elif schedule.data['phase'] == 'ending':
+                        if now >= schedule.data['deadline']:
                             if obs is not None:
                                 obs.stop_stream()
                             schedule.data['obs_managed'] = False
-                            games.close()
-                            if monotonic - live_started >= schedule.LIVE_SECONDS:
-                                schedule.finish(time.time())
+                            schedule.finish(now)
+                    elif schedule.data['phase'] == 'starting':
+                        if obs is not None and not obs.client.get_stream_status().output_active:
+                            raise RuntimeError('Broadcast connection was interrupted during the opening poster')
+                        if now >= schedule.data['next_start_at']:
+                            if schedule.start(now):
+                                if obs is not None:
+                                    obs.show_game(schedule.data['game'])
+                                live_started = time.monotonic()
+                                controller_unavailable_since = None
+                                games.walking(True)
                             else:
-                                schedule.interrupt(time.time(), 'Midnight cutoff; retrying a full session tomorrow')
+                                if obs is not None:
+                                    obs.stop_stream()
+                                schedule.data['obs_managed'] = False
+                        elif obs is not None:
+                            obs.update_poster_text(schedule.data['game'], 'starting', schedule.data['next_start_at'])
                     else:
                         schedule.refresh(now)
                         services_ready = all(state_exists(Path(service.args[service.args.index('--ready-record') + 1]))
                                              for service in services)
-                        if now >= schedule.data['next_start_at'] and services_ready:
+                        if now >= schedule.data['next_start_at'] - schedule.poster_seconds and services_ready:
                             schedule.preparing(now)
                             state = games.prepare(schedule.data['game'])
                             if obs is not None:
@@ -394,21 +404,19 @@ def run_session(params, parameters_path, game, mode='prod'):
                                 live_rotation = dict(schedule.data, phase='live', deadline=time.time() + schedule.LIVE_SECONDS)
                                 live_rotation.pop('transition', None)
                                 metadata.update(state, schedule=live_rotation)
-                            if schedule.fit(time.time()) <= time.time():
+                            if schedule.fit(time.time() + schedule.poster_seconds) <= time.time() + schedule.poster_seconds:
                                 if obs is not None:
+                                    obs.show_poster(schedule.data['game'], 'starting',
+                                        max(schedule.data['next_start_at'], time.time() + schedule.poster_seconds))
                                     schedule.data['obs_managed'] = True
                                     schedule.save()
                                     obs.start_stream()
-                                # OBS startup itself can use the last seconds of the window.
-                                if schedule.start(time.time()):
-                                    live_started = time.monotonic()
-                                    controller_unavailable_since = None
-                                    games.walking(True)
-                                elif obs is not None:
-                                    obs.stop_stream()
-                                    schedule.data['obs_managed'] = False
-                                    schedule.save()
+                                # Use the same deadline for the opening duration and its countdown.
+                                schedule.starting(time.time())
+                                if obs is not None:
+                                    obs.update_poster_text(schedule.data['game'], 'starting', schedule.data['next_start_at'])
                             else:
+                                schedule.data['deadline'] = schedule.fit(time.time() + schedule.poster_seconds)
                                 schedule.refresh(time.time())
                 except Exception as error:
                     publish_offline(schedule.data['game'], time.time() + schedule.BREAK_SECONDS)
@@ -425,7 +433,7 @@ def run_session(params, parameters_path, game, mode='prod'):
                 time.sleep(.5)
         finally:
             try:
-                if schedule.data['phase'] in ('live', 'preparing'):
+                if schedule.data['phase'] in ('live', 'preparing', 'starting', 'ending'):
                     publish_offline(schedule.data['game'], time.time() + schedule.BREAK_SECONDS)
                 if obs is not None:
                     obs.close()
@@ -434,7 +442,7 @@ def run_session(params, parameters_path, game, mode='prod'):
             finally:
                 try:
                     games.walking(False)
-                    if schedule.data['phase'] in ('live', 'preparing'):
+                    if schedule.data['phase'] in ('live', 'preparing', 'starting', 'ending'):
                         schedule.interrupt(time.time())
                 finally:
                     # Only our chat/status Python processes are stopped. Games stay alive.
@@ -453,6 +461,7 @@ class OBS:
         self.settings = settings
         self.client = None
         self.started_stream = False
+        self.poster_text = {}
 
     def prepare(self, game):
         settings = self.settings
@@ -495,6 +504,7 @@ class OBS:
                 self.client.set_current_profile(settings["profile"])
             if settings.get("scene_collection"):
                 self.client.set_current_scene_collection(settings["scene_collection"])
+        configure_backgrounds(self.client, settings)
         self.select_game(game)
 
     def select_game(self, game):
@@ -503,6 +513,25 @@ class OBS:
             self.client.set_current_program_scene(scene)
         # Attach capture before the next game creates its DirectX context.
         time.sleep(float(self.settings.get("settle_seconds", 10)))
+
+    def show_poster(self, game, phase, next_start_at=None):
+        if self.settings.get('backgrounds', True) is False:
+            raise RuntimeError('Scheduled opening and closing screens require OBS.backgrounds.')
+        self.update_poster_text(game, phase, next_start_at)
+        self.client.set_current_program_scene(poster_scene(game))
+
+    def update_poster_text(self, game, phase, next_start_at=None):
+        text = poster_message(phase, next_start_at, time.time())
+        if self.poster_text.get(game) != text:
+            self.client.set_input_settings(f'GTW Status - {game}', {'text': text}, True)
+            self.poster_text[game] = text
+
+    def show_game(self, game):
+        scene = self.settings.get('scenes', {}).get(game)
+        if scene:
+            self.client.set_current_program_scene(scene)
+        self.client.set_input_settings(f'GTW Status - {game}', {'text': ''}, True)
+        self.poster_text.pop(game, None)
 
     def start_stream(self):
         # OBS may already be live, including a stream started during game startup.

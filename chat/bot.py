@@ -93,16 +93,17 @@ def read_schedule(path):
 def schedule_countdown(schedule):
     if schedule.get('phase'):
         phase = schedule['phase']
-        deadline = schedule.get('deadline') if phase == 'live' else schedule.get('next_start_at')
+        deadline = schedule.get('deadline') if phase in ('live', 'ending') else schedule.get('next_start_at')
         if type(deadline) not in (int, float) or not math.isfinite(deadline):
             return ''
         hours, minutes = divmod(max(0, math.ceil((deadline - time.time()) / 60)), 60)
         duration = (f'{hours}h' if hours else '') + (f'{minutes}m' if minutes or not hours else '')
-        label = 'Stream ends in' if phase == 'live' else 'Next stream in'
+        label = {'live': 'Gameplay ends in', 'starting': 'Walking starts in',
+                 'ending': 'Stream ends in'}.get(phase, 'Next session in')
         if phase == 'preparing':
             return 'Preparing the next broadcast'
         text = f'{label} {duration}'
-        if phase != 'live':
+        if phase not in ('live', 'ending'):
             text += f" · {get_game(schedule['game']).title}"
         return text
     return ''
@@ -413,7 +414,12 @@ class ChatBot:
                 return [offline_title(schedule.get('transition', schedule))]
             if STREAM_WARNING_SECONDS - 60 < remaining <= STREAM_WARNING_SECONDS and self.warned_slot != identity:
                 self.warned_slot = identity
-                return ['Stream ends in 10 minutes, followed by at least a two-hour break.']
+                from core.config import BroadcastSchedule
+                next_start = schedule.get('next_start_at') or BroadcastSchedule.fit(
+                    schedule['deadline'] + BroadcastSchedule.BREAK_SECONDS)
+                overnight = next_start >= BroadcastSchedule.window(schedule['deadline'] - 1)[1]
+                return ['The stream is ending in 10 minutes!  Back in the morning.' if overnight else
+                        'The stream is ending in 10 minutes!  Back in two hours.']
             return []
         return []
 

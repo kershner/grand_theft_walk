@@ -260,14 +260,16 @@ class NavigationHistory:
         with closing(self.connect()) as db:
             row = db.execute('SELECT session,segment,updated,metadata FROM navigation_state WHERE scope=?',
                              (self.scope,)).fetchone()
-            if not row or row[0] != session or not 0 <= wall - row[2] <= 60:
+            game_session = session.split(':', 1)[0]
+            if not row or row[0].split(':', 1)[0] != game_session or not 0 <= wall - row[2] <= 60:
                 return {}, []
             self.segment = row[1]
             metadata = json.loads(row[3])
             samples = db.execute('SELECT active,x,y,z,walked,dx,dy FROM ('
-                                 'SELECT * FROM navigation_samples WHERE scope=? AND session=? AND segment=? '
+                                 'SELECT * FROM navigation_samples WHERE scope=? '
+                                 'AND (session=? OR (session=? AND segment=?)) '
                                  'AND active>=? ORDER BY id DESC LIMIT 12000) ORDER BY id',
-                                 (self.scope, session, self.segment,
+                                 (self.scope, game_session, row[0], row[1],
                                   metadata.get('journey_time', 0) - 3600)).fetchall()
         return metadata, [(t, (x, y, z), d, (dx, dy) if dx is not None else None)
                           for t, x, y, z, d, dx, dy in samples]

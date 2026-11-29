@@ -43,6 +43,7 @@ def load_parameters(path=ROOT / "parameters.json", reimport=False):
     select_game(params)
     if not isinstance(params.get('SCHEDULE', {}).get('twitch_calendar', False), bool):
         raise ValueError('SCHEDULE.twitch_calendar must be true or false.')
+    BroadcastSchedule.poster_duration(params)
     StateStore().write(config_key, params)
     return params
 
@@ -74,17 +75,19 @@ class BroadcastSchedule:
     """A queue of whole broadcasts; downtime shifts it, midnight limits it."""
 
     LIVE_SECONDS = BREAK_SECONDS = 7200
+    DEFAULT_POSTER_MINUTES = 5
     ZONE = ZoneInfo('America/New_York')
 
     def __init__(self, params, mode='prod', game=None, now=None, path=None, *, resume_live=False):
         self.path = Path(path) if path else ROOT / 'runtime' / f'schedule-{mode}'
         self.games = params.get('ROTATION', {}).get('games', list(ACTIVE_GAMES))
+        self.poster_seconds = self.poster_duration(params)
         select_game(params)
         now = time.time() if now is None else now
         try:
             self.data = read_state(self.path)
             if (self.data.get('game') not in self.games
-                    or self.data.get('phase') not in ('live', 'break', 'overnight', 'preparing')
+                    or self.data.get('phase') not in ('live', 'break', 'overnight', 'preparing', 'starting', 'ending')
                     or type(self.data.get('deadline')) not in (int, float)
                     or not math.isfinite(self.data['deadline'])):
                 raise ValueError('Invalid broadcast schedule')
@@ -96,12 +99,19 @@ class BroadcastSchedule:
         # No partially completed broadcasts survive an app restart.
         if resume_live and self.data['phase'] == 'live':
             self.save()
-        elif self.data['phase'] in ('live', 'preparing'):
+        elif self.data['phase'] in ('live', 'preparing', 'starting', 'ending'):
             self.interrupt(now, 'Retrying the interrupted broadcast in full', wait=False)
         else:
             if self.data.get('reason'):
                 self.data['deadline'] = now
             self.refresh(now)
+
+    @classmethod
+    def poster_duration(cls, params):
+        minutes = params.get('SCHEDULE', {}).get('poster_minutes', cls.DEFAULT_POSTER_MINUTES)
+        if type(minutes) not in (int, float) or not math.isfinite(minutes) or not 0 < minutes <= 60:
+            raise ValueError('SCHEDULE.poster_minutes must be greater than 0 and at most 60.')
+        return minutes * 60
 
     @classmethod
     def window(cls, now):
@@ -124,23 +134,34 @@ class BroadcastSchedule:
         write_state(self.path, self.data)
 
     def refresh(self, now):
-        if self.data['phase'] == 'live':
+        if self.data['phase'] in ('live', 'starting', 'ending'):
             return
         self.data.pop('ending', None)
         self.data.pop('transition', None)
         earliest = max(now, self.data['deadline'])
         start = self.fit(earliest)
-        opening, cutoff = self.window(earliest)
-        self.data.update(phase='overnight' if start >= cutoff or earliest < opening else 'break',
+        opening, cutoff = self.window(now)
+        self.data.update(phase='overnight' if start >= cutoff or now < opening else 'break',
                          next_start_at=start, next_game=self.data['game'])
         self.save()
 
     def preparing(self, now):
-        self.data.update(phase='preparing', deadline=now, next_start_at=self.fit(now))
+        self.data.update(phase='preparing', deadline=now)
+        self.save()
+
+    def starting(self, now):
+        start = self.fit(max(self.data['next_start_at'], now + self.poster_seconds))
+        self.data.update(phase='starting', deadline=start, next_start_at=start)
+        self.save()
+
+    def ending(self, now):
+        self.data.update(phase='ending', deadline=now + self.poster_seconds,
+                         session_ended_at=now, next_start_at=self.fit(now + self.BREAK_SECONDS))
         self.save()
 
     def start(self, now):
         if self.fit(now) > now:
+            self.data['phase'] = 'break'
             self.refresh(now)
             return False
         self.data.update(phase='live', started_at=now, deadline=now + self.LIVE_SECONDS,
@@ -153,8 +174,9 @@ class BroadcastSchedule:
         return True
 
     def finish(self, now):
+        end = self.data.pop('session_ended_at', now)
         self.data.update(game=self.data['next_game'], phase='break',
-                         deadline=now + self.BREAK_SECONDS, slot_id=uuid.uuid4().hex)
+                         deadline=end + self.BREAK_SECONDS, slot_id=uuid.uuid4().hex)
         self.refresh(now)
 
     def interrupt(self, now, reason='Broadcast interrupted; retrying a full session', *, wait=True):
@@ -163,14 +185,14 @@ class BroadcastSchedule:
         self.refresh(now)
 
     def request_start(self, now, game=None):
-        if self.data['phase'] == 'live':
+        if self.data['phase'] in ('live', 'starting', 'ending', 'preparing'):
             return
         if game is not None and game in self.games:
             self.data['game'] = game
         self.interrupt(now, 'Starting the requested broadcast', wait=False)
 
     def upcoming(self, now, count=8):
-        game = self.data['next_game'] if self.data['phase'] == 'live' else self.data['game']
+        game = self.data['next_game'] if self.data['phase'] in ('live', 'ending') else self.data['game']
         start = self.fit(max(now, self.data['next_start_at']))
         result = []
         for offset in range(count):
