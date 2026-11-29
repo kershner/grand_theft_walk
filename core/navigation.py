@@ -540,3 +540,48 @@ class PedestrianNavigator:
             "status": self.message,
             "destination": self.destination,
         }
+
+
+class WaterMap:
+    """Water surface facts, including III's lack of native water-hit flags."""
+
+    def __init__(self, sensor):
+        self.sensor = sensor
+        self.areas = []
+        try:
+            path = Path(sensor.mem.exe).parent / 'data/water.dat'
+            for line in path.read_text(encoding='ascii').splitlines():
+                fields = line.split(';')[0].strip().replace(',', ' ').split()
+                if not fields or fields[0] in ('*', 'processed'):
+                    continue
+                values = tuple(map(float, fields))
+                if len(values) == 5:  # III/VC: level, rectangle bounds.
+                    z, x1, y1, x2, y2 = values
+                    points = ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
+                elif len(values) in (22, 29):  # SA: three/four seven-value vertices.
+                    vertices = [values[i:i + 3] for i in range(0, len(values) - 1, 7)]
+                    z = max(p[2] for p in vertices)
+                    cx = sum(p[0] for p in vertices) / len(vertices)
+                    cy = sum(p[1] for p in vertices) / len(vertices)
+                    points = tuple((p[0], p[1]) for p in sorted(vertices,
+                        key=lambda p: math.atan2(p[1] - cy, p[0] - cx)))
+                else:
+                    continue
+                if not all(math.isfinite(v) for p in points for v in p) or not math.isfinite(z):
+                    raise ValueError('Invalid water boundary')
+                self.areas.append((z, points))
+        except (OSError, ValueError, TypeError) as error:
+            self.areas = []
+            logger.warning('Water boundaries unavailable: %s', error)
+
+    def level(self, x, y):
+        levels = []
+        for z, polygon in self.areas:
+            inside = False
+            for a, b in zip(polygon, polygon[1:] + polygon[:1]):
+                if (a[1] > y) != (b[1] > y) and x < (
+                        (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]):
+                    inside = not inside
+            if inside:
+                levels.append(z)
+        return max(levels) if levels else None

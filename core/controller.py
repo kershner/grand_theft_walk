@@ -606,6 +606,7 @@ class Controller:
                                 look_multiplier=getattr(backend, "LOOK_MULTIPLIER", 1)) if self.capabilities.view else None
         self.input = NativeInput(mem) if getattr(args, "background", False) else None
         self.radio = Radio(mem, self.session)
+        self.radio.resume(self.state_dir / 'state')
         if self.input:
             self.movement.keys = self.input.keys(self.movement.keys.bindings)
             if self.jump:

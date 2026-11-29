@@ -142,6 +142,90 @@ class ExplorationTests(StateTestCase):
         pilot.water_ahead.return_value = False
         self.assertTrue(pilot.tick(self.state, 2)[1])
 
+    def test_water_uses_the_same_gentle_right_turn_as_stall_recovery(self):
+        for facing in (0., 1., -2., math.pi):
+            pilot = ExplorationPilot(self.terrain)
+            self.state['heading'] = self.state['camera_heading'] = facing
+            pilot.water_ahead = Mock(return_value=False)
+            pilot.tick(self.state, 0)
+            stall_course, _, _ = pilot.tick(self.state, 3)
+            pilot.reset()
+            pilot.water_ahead = Mock(return_value=True)
+            water_course, moving, _ = pilot.tick(self.state, 4)
+            self.assertAlmostEqual(angle_delta(water_course, facing), -math.pi / 6)
+            self.assertAlmostEqual(angle_delta(water_course, stall_course), 0.)
+            self.assertFalse(moving)
+            self.assertFalse(pilot.request_jump)
+
+    def test_water_detour_retires_the_original_wet_course(self):
+        pilot = ExplorationPilot(self.terrain)
+        pilot.water_ahead = Mock(return_value=True)
+        course, moving, _ = pilot.tick(self.state, 0)
+        self.assertFalse(moving)
+        self.state['heading'] = self.state['camera_heading'] = course
+        pilot.water_ahead.return_value = False
+        pilot.tick(self.state, 1)
+        self.assertEqual(pilot.forward_heading, course)
+        pilot.can_resume_forward = Mock(return_value=True)
+        for step in range(2, 10):
+            self.state['position']['x'] = -math.sin(course) * step
+            self.state['position']['y'] = math.cos(course) * step
+            pilot.tick(self.state, step)
+        self.assertEqual(pilot.course, course)
+
+    def test_confirmed_water_stops_walking_even_during_turn_cooldown(self):
+        pilot = ExplorationPilot(self.terrain)
+        pilot.water_ahead = Mock(return_value=True)
+        course, _, _ = pilot.tick(self.state, 0)
+        self.state['heading'] = self.state['camera_heading'] = course
+        pilot.water_ahead.return_value = False
+        self.assertTrue(pilot.tick(self.state, .5)[1])
+        pilot.water_ahead.return_value = True
+        self.assertFalse(pilot.tick(self.state, 1)[1])
+
+    def test_repeated_water_encounters_retreat_toward_walked_approach(self):
+        pilot = ExplorationPilot(self.terrain)
+        pilot.course = pilot.forward_heading = 0.
+        pilot.journey.extend((t, (0., float(t) - 12, 0.), float(t)) for t in range(13))
+        for now, facing in ((12, 0.), (22, math.pi / 2), (32, math.pi)):
+            pilot.avoid_water((0., 0., 0.), facing, now)
+        self.assertEqual(pilot.route_change_reason, 'repeated water avoidance')
+        self.assertAlmostEqual(abs(angle_delta(pilot.course, math.pi)), 0.)
+        self.assertTrue(pilot.water_turn)
+        self.assertEqual(pilot.route_changes, 1)
+
+    def test_separated_water_encounters_do_not_count_as_local_loop(self):
+        for kind in ('time', 'distance', 'height'):
+            pilot = ExplorationPilot(self.terrain)
+            for step in range(3):
+                position = (step * 40. if kind == 'distance' else 0., 0.,
+                            step * 5. if kind == 'height' else 0.)
+                pilot.avoid_water(position, 0., step * (100 if kind == 'time' else 10))
+            self.assertEqual(pilot.route_changes, 0, kind)
+
+    def test_waiting_for_water_checks_does_not_freeze_confinement_timer(self):
+        pilot = ExplorationPilot(self.terrain)
+        pilot.water_ahead = Mock(return_value=True)
+        pilot.tick(self.state, 0)
+        pilot.water_ahead.return_value = None
+        for step in range(1, 123):
+            self.state['heading'] = self.state['camera_heading'] = pilot.course
+            self.assertFalse(pilot.tick(self.state, step / 2)[1])
+        self.assertGreaterEqual(pilot.route_changes, 1)
+        self.assertEqual(pilot.route_change_reason, 'confined for 60 seconds')
+
+    def test_water_probe_discards_results_for_an_old_heading(self):
+        self.terrain.enabled = True
+        self.terrain.can_swim = False
+        self.terrain.water = SimpleNamespace(level=Mock(return_value=0.))
+        self.terrain.sensor.ray.return_value = None
+        pilot = ExplorationPilot(self.terrain)
+        pilot.water_ahead((0., 0., 2.), 0., 0.)
+        pilot.water_ahead((0., 0., 2.), math.pi / 2, .1)
+        origin = self.terrain.sensor.ray.call_args.args[0]
+        self.assertAlmostEqual(origin[0], -4.)
+        self.assertAlmostEqual(origin[1], 0.)
+
     def test_explore_manual_commands_match_free_mode_while_stopped(self):
         for direction in ('left', 'right', 'forward', 'back'):
             outputs = []

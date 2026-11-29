@@ -14,7 +14,7 @@ from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 
 from core.files import read_json, sha256
-from core.navigation import WalkingSpeed, angle_delta, closest_point_on_segment, heading_to
+from core.navigation import WaterMap, WalkingSpeed, angle_delta, closest_point_on_segment, heading_to
 from core.winmemory import k32, module_export
 
 
@@ -505,6 +505,7 @@ class ExplorationPilot:
         self.water_check_at = 0.
         self.last_water_turn = float('-inf')
         self.water_turn = False
+        self.water_encounters = deque(maxlen=12)
         self.walking_speed = WalkingSpeed()
         self.slow_turns = 0
         self.sliding_turns = 0
@@ -529,10 +530,11 @@ class ExplorationPilot:
             except (OSError, ValueError, sqlite3.Error) as error:
                 logger.warning('Could not save navigation reset: %s', error)
 
-    def pause(self, now):
+    def pause(self, now, *, water=False):
         self.progress_origin = None
         self.progress_at = now
-        self.journey_observed_at = None
+        if not water:
+            self.journey_observed_at = None
         self.walking_speed.pause()
 
     def clear_route_history(self, reason='discontinuous movement'):
@@ -779,6 +781,10 @@ class ExplorationPilot:
         water = self.terrain.water
         if water is None or self.terrain.can_swim or not self.terrain.enabled:
             return False
+        if self.water_probe is not None and (math.dist(position, self.water_probe[0]) > 1
+                or abs(angle_delta(facing, self.water_probe[1])) > .2):
+            self.water_probe = None
+            self.water_check_at = now
         if self.water_probe is None:
             if now < self.water_check_at:
                 return None
@@ -793,6 +799,42 @@ class ExplorationPilot:
         self.water_probe = None
         self.water_check_at = now + .35
         return level is not None and (hit is False or hit[2] or hit[0][2] <= level + .15)
+
+    def recovery_course(self, facing, travel_heading=None):
+        direction = (-1 if travel_heading is None else
+                     math.copysign(1, angle_delta(travel_heading, facing)))
+        return facing + direction * math.pi / 6
+
+    def avoid_water(self, position, facing, now):
+        """Escape repeated shoreline turns instead of restoring the wet course."""
+        self.water_encounters = deque(
+            ((p, h, t) for p, h, t in self.water_encounters if 0 <= now - t < 90
+             and math.dist(p[:2], position[:2]) < 25 and abs(p[2] - position[2]) < 3), maxlen=12)
+        self.water_encounters.append((position, facing, now))
+        self.course = self.recovery_course(facing)
+        if len(self.water_encounters) >= 3:
+            # Prefer the approach we actually walked, before the first hazard.
+            first = self.water_encounters[0][0]
+            approach = next((p for _, p, _ in reversed(self.journey)
+                             if 6 <= math.dist(p[:2], position[:2]) <= 20
+                             and math.dist(p[:2], first[:2]) >= 6
+                             and abs(p[2] - position[2]) <= 2.5), None)
+            self.course = (heading_to(position, approach) if approach else
+                           self.water_encounters[0][1] + math.pi)
+            self.route_changes += 1
+            self.route_change_reason = 'repeated water avoidance'
+            if self.history and self.history_session:
+                self.history.event('water_loop_escape', {'position': position,
+                    'course': self.course, 'encounters': len(self.water_encounters), 'approach': approach})
+            self.water_encounters.clear()
+        self.blocked_forward_position = position
+        self.restore_probe, self.restore_samples = None, {}
+        self.water_turn = True
+        self.water_probe = None
+        self.water_check_at = now
+        self.turns += 1
+        self.last_water_turn = now
+        self.pause(now, water=True)
 
     def can_resume_forward(self, position, now):
         if self.blocked_forward_position is not None:
@@ -888,10 +930,8 @@ class ExplorationPilot:
                 self.walking_speed.pause()
                 self.status = 'wall recovery: trying a jump'
                 return self.course, True, self.status
-            self.course = facing - math.pi / 6
-            if sliding:
-                self.course = facing + math.copysign(math.pi / 6,
-                    angle_delta(self.walking_speed.travel_heading, facing))
+            self.course = self.recovery_course(facing,
+                self.walking_speed.travel_heading if sliding else None)
             if self.history and self.history_session:
                 self.history.event('wall_sliding' if sliding else 'slow_movement' if slow else 'stall_recovery', {
                     'position': position, 'action': 'turn', 'attempt': self.attempts,
@@ -909,13 +949,10 @@ class ExplorationPilot:
         water_aligned = abs(angle_delta(self.course, facing)) <= .2
         water = (self.water_ahead(position, facing, now)
                  if not self.water_turn or water_aligned else None)
+        if water:
+            self.water_turn = True  # A cooldown must never permit walking into known water.
         if water and now - self.last_water_turn >= 2:
-            self.course = facing + math.pi / 2
-            self.water_turn = True
-            self.water_probe = None
-            self.turns += 1
-            self.last_water_turn = now
-            self.pause(now)
+            self.avoid_water(position, facing, now)
             if self.history and self.history_session:
                 self.history.event('water_avoidance', {'position': position, 'course': self.course})
         detouring = abs(angle_delta(self.course, self.forward_heading)) > .05
@@ -925,9 +962,10 @@ class ExplorationPilot:
             self.turns += 1
         if self.water_turn and water_aligned and water is False:
             self.water_turn = False
+            self.forward_heading = self.course  # Retire the course that led into water.
         moving = not self.water_turn
         if not moving:
-            self.pause(now)
+            self.pause(now, water=True)
         self.status = 'turning away from water' if not moving else 'walking: holding clear course'
         if replanned:
             self.status = 'exploring: abandoned looping heading; following a new course'
@@ -952,47 +990,3 @@ class ExplorationPilot:
                 'sliding_turns': self.sliding_turns,
                 'jump_recovery': self.request_jump, 'corridor': [], 'checking_direction': None}
 
-
-class WaterMap:
-    """Water surface facts, including III's lack of native water-hit flags."""
-
-    def __init__(self, sensor):
-        self.sensor = sensor
-        self.areas = []
-        try:
-            path = Path(sensor.mem.exe).parent / 'data/water.dat'
-            for line in path.read_text(encoding='ascii').splitlines():
-                fields = line.split(';')[0].strip().replace(',', ' ').split()
-                if not fields or fields[0] in ('*', 'processed'):
-                    continue
-                values = tuple(map(float, fields))
-                if len(values) == 5:  # III/VC: level, rectangle bounds.
-                    z, x1, y1, x2, y2 = values
-                    points = ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
-                elif len(values) in (22, 29):  # SA: three/four seven-value vertices.
-                    vertices = [values[i:i + 3] for i in range(0, len(values) - 1, 7)]
-                    z = max(p[2] for p in vertices)
-                    cx = sum(p[0] for p in vertices) / len(vertices)
-                    cy = sum(p[1] for p in vertices) / len(vertices)
-                    points = tuple((p[0], p[1]) for p in sorted(vertices,
-                        key=lambda p: math.atan2(p[1] - cy, p[0] - cx)))
-                else:
-                    continue
-                if not all(math.isfinite(v) for p in points for v in p) or not math.isfinite(z):
-                    raise ValueError('Invalid water boundary')
-                self.areas.append((z, points))
-        except (OSError, ValueError, TypeError) as error:
-            self.areas = []
-            logger.warning('Water boundaries unavailable: %s', error)
-
-    def level(self, x, y):
-        levels = []
-        for z, polygon in self.areas:
-            inside = False
-            for a, b in zip(polygon, polygon[1:] + polygon[:1]):
-                if (a[1] > y) != (b[1] > y) and x < (
-                        (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]):
-                    inside = not inside
-            if inside:
-                levels.append(z)
-        return max(levels) if levels else None

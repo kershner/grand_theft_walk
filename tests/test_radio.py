@@ -150,6 +150,51 @@ class RadioTests(StateTestCase):
             radio.tick(request, self.state())
             self.assertFalse(radio.on or radio.random_mode)
 
+    def test_handoff_restores_station_random_timer_and_native_lease(self):
+        for game in STATIONS:
+            radio = self.radio(game)
+            radio.mem.pid = 42
+            previous = dict(pid=42, game=game, updated=995., radio=dict(
+                on=True, random=True, station=STATIONS[game][3], next_change_at=1100.))
+            with patch('core.radio.read_state', return_value=previous), \
+                    patch('core.radio.time.time', return_value=1000.), \
+                    patch('core.radio.time.monotonic', return_value=50.):
+                radio.resume('state')
+                self.assertEqual(radio.report()['next_change_at'], 1100.)
+            self.assertTrue(radio.on and radio.random_mode)
+            self.assertEqual(radio.station, 3)
+            self.assertEqual(radio.next_random_at, 150.)
+            # Old commands remain invalid; preferences come from the report.
+            radio.tick(self.request('off', session='old'), self.state(), now=51.)
+            self.assertTrue(radio.on)
+            self.assertEqual(radio.mem.u32(radio.address + 12), 1)
+
+    def test_handoff_preserves_explicit_off_and_manual_station(self):
+        for on in (False, True):
+            radio = self.radio('vice_city')
+            radio.mem.pid = 42
+            previous = dict(pid=42, game='vice_city', updated=time.time(), radio=dict(
+                on=on, random=False, station='V-Rock'))
+            with patch('core.radio.read_state', return_value=previous):
+                radio.resume('state')
+            self.assertEqual(radio.on, on)
+            self.assertEqual(radio.station, 4)
+            self.assertFalse(radio.random_mode)
+            self.assertIsNone(radio.next_random_at)
+
+    def test_handoff_rejects_stale_other_game_or_process_and_invalid_preferences(self):
+        previous = dict(pid=42, game='vice_city', updated=time.time(), radio=dict(
+            on=True, random=True, station='V-Rock'))
+        for changes in (dict(pid=43), dict(game='gta_iii'), dict(updated=time.time()-60),
+                        dict(updated=time.time()+60), dict(radio={}),
+                        dict(radio=dict(on=True, random=True, station='unknown'))):
+            radio = self.radio('vice_city')
+            radio.mem.pid = 42
+            with patch('core.radio.read_state', return_value=dict(previous, **changes)):
+                radio.resume('state')
+            self.assertFalse(radio.on or radio.random_mode)
+            self.assertEqual(radio.mem.u32(radio.address + 12), 0)
+
     def test_older_bridge_is_unavailable_without_touching_game_memory(self):
         memory = MemoryFixture()
         memory.profile = SimpleNamespace(id='gta_iii')

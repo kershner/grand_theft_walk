@@ -1,11 +1,14 @@
 """On-foot native radio selection and a leased game-thread audio mailbox."""
 
 import logging
+import math
 import random
+import sqlite3
 import struct
 import time
 
 from core.controls import can_control
+from core.files import read_state
 from core.runtime import request_expired
 from core.winmemory import k32, module_export
 
@@ -67,6 +70,33 @@ class Radio:
     def enabled(self):
         return self.address is not None
 
+    def resume(self, state_path):
+        """Keep radio preferences across a quick handoff in the same game."""
+        if not self.enabled:
+            return
+        try:
+            previous = read_state(state_path)
+            if (previous.get('pid') != self.mem.pid or previous.get('game') != self.mem.profile.id
+                    or not 0 <= time.time() - previous.get('updated', 0) <= 30):
+                return
+            radio = previous.get('radio') or {}
+            if (radio.get('station') not in self.stations or type(radio.get('on')) is not bool
+                    or type(radio.get('random')) is not bool):
+                return
+            self.station = self.stations.index(radio['station'])
+            self.on = radio['on']
+            self.random_mode = self.on and radio['random']
+            if self.random_mode:
+                deadline = radio.get('next_change_at')
+                remaining = (max(0., min(RANDOM_INTERVAL_SECONDS, deadline - time.time()))
+                             if type(deadline) in (int, float) and math.isfinite(deadline)
+                             else RANDOM_INTERVAL_SECONDS)
+                self.next_random_at = time.monotonic() + remaining
+            logger.info('Radio restored after controller handoff: %s, %s',
+                        self.stations[self.station], 'on' if self.on else 'off')
+        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
+            logger.warning('Radio preferences unavailable: %s', error)
+
     def tick(self, request, state, *, suspended=False, now=None):
         if not self.enabled:
             return
@@ -107,6 +137,8 @@ class Radio:
     def report(self):
         return {'supported': self.enabled, 'on': self.on, 'playing': self.playing, 'random': self.random_mode,
                 'station': self.stations[self.station], 'reason': self.reason,
+                'next_change_at': (time.time() + max(0., self.next_random_at - time.monotonic())
+                                   if self.next_random_at is not None else None),
                 'audio_guard': self.guard_address is not None,
                 'invalid_streams_skipped': self.invalid_streams_skipped}
 
