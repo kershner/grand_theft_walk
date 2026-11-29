@@ -37,10 +37,10 @@ HELP = {
     "drop": "!drop • Release a ledge (San Andreas).",
     "jump": "!jump (!j) • High jump. Must be on foot and grounded.",
     "respawn": "!respawn • 60-second respawn vote. !yes / !no; ties fail.",
-    "radio": f"!radio <on|off|next|prev|random> • Random toggles {RANDOM_INTERVAL_SECONDS / 60:g}-min station changes without muting. Next/prev keep the timer; on/off disable random.",
+    "radio": f"!radio [on|off|next|prev|random] • Random toggles {RANDOM_INTERVAL_SECONDS / 60:g}-min station changes. Next/prev keep the timer; on/off disable random.",
     "yes": "!yes • Vote yes.",
     "no": "!no • Vote no.",
-    "mode": "!mode <free|explore|mission> • Set navigation mode.",
+    "mode": "!mode [free|explore|mission] • Set navigation mode.",
     "free": "!free • Manual roaming.",
     "explore": "!explore • Roam automatically around obstacles.",
     "mission": "!mission • Walk to the current mission.",
@@ -48,7 +48,7 @@ HELP = {
     "help": "!help [command] • List commands or show usage.",
     "more": "!more • List more commands.",
     "info": "!info • Location, time, weather, mission and stream status.",
-    "vote": "!vote <1|2|3> • Choose the next mission. Latest vote counts.",
+    "vote": "!vote [1|2|3] • Choose the next mission. Latest vote counts.",
 }
 ALIASES = {
     "w": "walk",

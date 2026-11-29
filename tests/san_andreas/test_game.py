@@ -157,6 +157,7 @@ class CameraTests(unittest.TestCase):
         target = call + 5 + struct.unpack("<i", self.mem.read(call + 1, 4))[0]
         self.assertEqual(target, base + CAMERA_ANCHOR_CODE)
         thunk = anchor_code(base)
+        self.assertLessEqual(CAMERA_ANCHOR_CODE + len(thunk), 0x3B7000)
         self.assertEqual(self.mem.read(target, len(thunk)), thunk)
         self.assertTrue(self.camera.apply(False))
         self.assertEqual(self.mem.read(call, 5), CAMERA_ANCHOR_ORIGINAL)
