@@ -16,7 +16,7 @@ from core.controls import configure_window, key_down
 from core.files import write_state, read_state, state_exists
 from core.manager import component_status, validate_components
 from core.navigation import PedestrianGraph
-from core.runtime import DIRECTIONS, MODES, configure_logging, queue_movement
+from core.runtime import DIRECTIONS, MODES, WalkerControl, configure_logging, queue_movement
 from core.winmemory import Memory, elevate, game_pids, process_mutex
 from games import ACTIVE_GAMES, ROOT, get_game
 
@@ -120,6 +120,8 @@ def request_admin(args, game):
         parameters += ["--seconds", str(args.seconds)]
     if args.mode in MODES:
         parameters += ["--mode", args.mode]
+    if getattr(args, "resume_settings", False):
+        parameters.append("--resume-settings")
     logger.info("Accept the Windows administrator prompt to control the running game.")
     elevate(parameters, ROOT)
     return True
@@ -228,11 +230,44 @@ def validate_seconds(parser, seconds):
         parser.error("Controller test duration must be between 1 and 300 seconds.")
 
 
+def restart(args):
+    candidates = []
+    for game in (args.game,) if args.game else ACTIVE_GAMES:
+        control = WalkerControl(state_dir=args.state_dir, game=game)
+        try:
+            candidates.append((control, control.snapshot()))
+        except RuntimeError:
+            continue
+    if len(candidates) != 1:
+        raise RuntimeError("Specify --game when multiple controllers are running."
+                           if candidates else "No running controller found.")
+    control, state = candidates[0]
+    args.game, args.state_dir = control.game.id, control.state_dir.resolve()
+    configure_logging(args.state_dir, args.game)
+    path = args.state_dir / "control"
+    write_state(path, dict(read_state(path), quit=True))
+    logger.info("Restarting %s's controller; keeping the game running...", control.game.title)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        report = read_state(args.state_dir / "state")
+        if report.get("session") != state.get("session"):
+            raise RuntimeError("Another controller has already taken over.")
+        if report.get("controller") == "stopped":
+            with process_mutex(f"Local\\{args.game}Walker-{state['pid']}", "", existing_ok=True) as available:
+                if available:
+                    args.resume_settings = True
+                    break
+        time.sleep(.1)
+    else:
+        raise RuntimeError("The controller has not stopped yet; the game was left running.")
+    run(args, args.game, pid=state["pid"])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--game", choices=ACTIVE_GAMES, default="san_andreas")
+    parser.add_argument("--game", choices=ACTIVE_GAMES)
     parser.add_argument("command", choices=("status", "run", "walk", "protect", "unlock", "peace",
-                                           "autosave", "camera", "stop", "mode", "steer"),
+                                           "autosave", "camera", "stop", "restart", "mode", "steer"),
                         nargs="?", default="status")
     parser.add_argument("value", nargs="?")
     parser.add_argument("--amount", type=int, choices=range(1, 101), default=1, metavar="1-100")
@@ -241,8 +276,13 @@ def main(argv=None):
     parser.add_argument("--seconds", type=float)
     parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--resume-settings", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     validate_seconds(parser, args.seconds)
+    if args.command == "restart":
+        restart(args)
+        return
+    args.game = args.game or "san_andreas"
     args.state_dir = (args.state_dir or get_game(args.game).state_dir).resolve()
     configure_logging(args.state_dir, args.game)
     if args.command == "run":

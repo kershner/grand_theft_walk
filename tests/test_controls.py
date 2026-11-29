@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from core.controller import Controller, Walking
-from core.controls import HighJump, Keys, NativeInput, Respawn, ViewControl, can_control
+from core.controls import HOSPITAL_RESTARTS, HighJump, Keys, NativeInput, Respawn, ViewControl, can_control, random_hospital
 from core.files import write_state
 from core.runtime import control_request
 from games.gta_iii import game as iii
@@ -203,6 +203,42 @@ class BackgroundTests(StateTestCase):
                 NativeInput(memory)
 
 
+class HospitalTests(StateTestCase):
+    def test_random_selection_copies_each_registered_hospital_and_heading(self):
+        for game, layout in HOSPITAL_RESTARTS.items():
+            count_at, points, headings, position_at, heading_at, flag_at, capacity = layout
+            memory = MemoryFixture()
+            memory.write(count_at, struct.pack("<H", capacity))
+            for index in range(capacity):
+                with self.subTest(game=game, index=index):
+                    position = struct.pack("<3f", 100 + index, -200, 15)
+                    heading = struct.pack("<f", 90 + index)
+                    memory.write(points + index * 12, position)
+                    memory.write(headings + index * 4, heading)
+                    memory.write(flag_at, b"\0")
+                    with patch("core.controls.random.randrange", return_value=index) as choose:
+                        random_hospital(memory, game)
+                    choose.assert_called_once_with(capacity)
+                    self.assertEqual(memory.read(position_at, 12), position)
+                    self.assertEqual(memory.read(heading_at, 4), heading)
+                    self.assertEqual(memory.byte(flag_at), 1)
+
+    def test_invalid_tables_and_existing_overrides_are_left_untouched(self):
+        for game, layout in HOSPITAL_RESTARTS.items():
+            count_at, points, headings, _, _, flag_at, capacity = layout
+            for count, flag, coordinate in ((0, 0, 0), (capacity + 1, 0, 0),
+                                            (1, 1, 0), (1, 0, math.nan)):
+                with self.subTest(game=game, count=count, flag=flag, coordinate=coordinate):
+                    memory = MemoryFixture()
+                    memory.write(count_at, struct.pack("<H", count))
+                    memory.write(flag_at, bytes([flag]))
+                    memory.write(points, struct.pack("<3f", coordinate, 0, 0))
+                    memory.write(headings, struct.pack("<f", 0))
+                    before = dict(memory.data)
+                    random_hospital(memory, game)
+                    self.assertEqual(memory.data, before)
+
+
 class RespawnTests(StateTestCase):
     def setUp(self):
         self.game, self.protection = Mock(), Mock()
@@ -228,17 +264,44 @@ class RespawnTests(StateTestCase):
 
 
     def test_rejects_expired_other_session_and_already_dead_requests(self):
-        for request in (dict(self.request, session='old'), dict(self.request, issued=time.time()-11)):
-            self.assertFalse(self.respawn.tick(request, self.state, 10))
-        self.assertFalse(self.respawn.tick(self.request, dict(self.state, health=0), 10))
-        self.assertFalse(self.respawn.tick(self.request, self.state, 12))
+        with patch('core.controls.random_hospital'):
+            for request in (dict(self.request, session='old'), dict(self.request, issued=time.time()-11)):
+                self.assertFalse(self.respawn.tick(request, self.state, 10))
+            self.assertFalse(self.respawn.tick(self.request, dict(self.state, health=0), 10))
+            self.assertFalse(self.respawn.tick(self.request, self.state, 12))
         self.game.kill_player.assert_not_called()
+
+    def test_normal_death_selects_once_and_selects_again_for_the_next_death(self):
+        for game in HOSPITAL_RESTARTS:
+            with self.subTest(game=game), patch('core.controls.random_hospital') as choose:
+                self.setUp()
+                self.game.mem.profile.id = game
+                dead = dict(self.state, health=0)
+                self.respawn.tick(None, self.state, 9)
+                self.respawn.tick(None, dict(self.state, player_state=2), 9.5)
+                choose.assert_not_called()
+                self.respawn.tick(None, dead, 10)
+                self.respawn.tick(None, {'ready': False}, 11)
+                self.respawn.tick(None, dead, 12)
+                choose.assert_called_once_with(self.game.mem, game)
+                self.respawn.tick(None, self.state, 15)
+                self.respawn.tick(None, dead, 20)
+                self.assertEqual(choose.call_count, 2)
+                self.game.kill_player.assert_not_called()
+
+    def test_requested_respawn_does_not_select_again_when_death_is_observed(self):
+        with patch('core.controls.random_hospital') as choose:
+            self.respawn.tick(self.request, self.state, 10)
+            self.respawn.tick(self.request, dict(self.state, health=0), 11)
+            choose.assert_not_called()  # kill_player already chose the hospital.
 
 
 class ControllerRespawnTests(StateTestCase):
     def test_suspends_healing_autosave_and_input_until_player_respawns(self):
         with tempfile.TemporaryDirectory() as folder:
-            args = SimpleNamespace(state_dir=Path(folder), walk=True, mode='free')
+            args = SimpleNamespace(state_dir=Path(folder), walk=True, mode='free', resume_settings=True)
+            write_state(args.state_dir / 'control', dict(walking=True, protection=False,
+                        peaceful=False, autosave=True, first_person=False, quit=True))
             memory, backend = Mock(), Mock()
             memory.profile.id = 'san_andreas'
             backend.CAPABILITIES = sa.CAPABILITIES
@@ -258,6 +321,9 @@ class ControllerRespawnTests(StateTestCase):
                     patch('core.controller.ViewControl'), patch('core.controller.Hotkeys') as hotkeys:
                 hotkeys.return_value.pressed.return_value = []
                 controller = Controller(memory, args, backend, lambda mem: None, lambda *a: autosave)
+                self.assertFalse(controller.settings['protection'])
+                self.assertFalse(controller.settings['peaceful'])
+                self.assertFalse(controller.settings['quit'])
                 controller.write_report = Mock()
                 controller.update_game = Mock()
                 controller.movement = Mock()

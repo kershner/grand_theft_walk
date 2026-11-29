@@ -4,6 +4,9 @@ import configparser
 import ctypes as c
 import io
 import logging
+import math
+import math
+import random
 import struct
 import time
 from ctypes import wintypes as w
@@ -320,6 +323,31 @@ class HighJump:
 logger = logging.getLogger(__name__)
 
 
+# CRestart globals from plugin-sdk (III 1.1, VC 1.0, SA 1.0).
+# count, points, headings, override position, override heading, override flag, capacity
+HOSPITAL_RESTARTS = {
+    "gta_iii": (0x95CDFE, 0x87F960, 0x6F1D40, 0x8E2CB4, 0x8F2ACC, 0x95CF15, 8),
+    "vice_city": (0xA10972, 0x94B930, 0x7DD740, 0x975344, 0x978E54, 0xA10AF8, 8),
+    "san_andreas": (0xA4326C, 0xA43318, 0xA432E8, 0xA43408, 0xA43260, 0xA43264, 10),
+}
+
+
+def random_hospital(memory, game):
+    """Use the native one-shot restart override with a registered hospital."""
+    count_at, points, headings, position_at, heading_at, flag_at, capacity = HOSPITAL_RESTARTS[game]
+    count = memory.unpack(count_at, "H")[0]
+    if not 0 < count <= capacity or memory.byte(flag_at):
+        return  # Preserve an existing override, or fall back to the native hospital.
+    index = random.randrange(count)
+    position = memory.read(points + index * 12, 12)
+    heading = memory.read(headings + index * 4, 4)
+    if not all(math.isfinite(value) for value in struct.unpack("<4f", position + heading)):
+        return
+    memory.write(position_at, position)
+    memory.write(heading_at, heading)
+    memory.write(flag_at, b"\x01")
+
+
 class Respawn:
     def __init__(self, game, protection, session):
         self.game = game
@@ -328,6 +356,7 @@ class Respawn:
         self.last_request = None
         self.active = False
         self.seen_dead = False
+        self.was_dead = False
         self.started_at = 0.0
 
     def requested(self, request):
@@ -339,6 +368,11 @@ class Respawn:
         )
 
     def tick(self, request, state, now, saving=False):
+        if state.get("ready"):
+            dead = state.get("health", 1) <= 0
+            if dead and not self.was_dead and not self.active:
+                random_hospital(self.game.mem, self.game.mem.profile.id)
+            self.was_dead = dead
         if self.active:
             living = bool(state.get("ready") and state.get("health", 0) > 0
                           and state.get("player_state") == 0)

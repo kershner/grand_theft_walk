@@ -387,7 +387,8 @@ class Controller:
         self.settings = dict(DEFAULTS, walking=args.walk)
         previous = {}
         read_controls(self.control_path, previous)
-        for key in ("mode", "first_person"):
+        retained = DEFAULTS.keys() - {"quit"} if getattr(args, "resume_settings", False) else ("mode", "first_person")
+        for key in retained:
             if key in previous:
                 self.settings[key] = previous[key]
         if getattr(args, "mode", None) in MODES:

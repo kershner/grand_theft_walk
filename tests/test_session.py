@@ -15,6 +15,68 @@ from tests.fixtures import MemoryFixture, bridge_exports
 
 
 class ControllerSessionTests(StateTestCase):
+    def test_restart_detects_game_waits_for_cleanup_and_reattaches_to_same_pid(self):
+        for game in ACTIVE_GAMES:
+            with self.subTest(game=game), contextlib.ExitStack() as stack:
+                profile = get_game(game)
+                args = SimpleNamespace(game=None, state_dir=None)
+                control = Mock(game=profile, state_dir=profile.state_dir)
+                state = dict(session='old', pid=123, controller='running')
+                control.snapshot.return_value = state
+                def candidate(**kwargs):
+                    if kwargs['game'] == game:
+                        return control
+                    offline = Mock()
+                    offline.snapshot.side_effect = RuntimeError('offline')
+                    return offline
+                stack.enter_context(patch.object(session, 'WalkerControl', side_effect=candidate))
+                stack.enter_context(patch.object(session, 'configure_logging'))
+                settings = dict(walking=False, protection=False, quit=False)
+                stack.enter_context(patch.object(session, 'read_state', side_effect=[
+                    settings, state, dict(state, controller='stopped'), dict(state, controller='stopped')]))
+                written = stack.enter_context(patch.object(session, 'write_state'))
+                lock = stack.enter_context(patch.object(session, 'process_mutex'))
+                lock.return_value.__enter__.side_effect = [False, True]
+                sleep = stack.enter_context(patch.object(session.time, 'sleep'))
+                run = stack.enter_context(patch.object(session, 'run'))
+                session.restart(args)
+                written.assert_called_once_with(profile.state_dir / 'control', dict(settings, quit=True))
+                self.assertEqual(sleep.call_count, 2)
+                self.assertTrue(args.resume_settings)
+                self.assertEqual(args.state_dir, profile.state_dir.resolve())
+                run.assert_called_once_with(args, game, pid=123)
+
+    def test_restart_requires_one_live_controller_before_stopping_anything(self):
+        for online in (False, True):
+            with (
+                self.subTest(online=online),
+                patch.object(session, 'WalkerControl') as control,
+                patch.object(session, 'write_state') as write,
+                patch.object(session, 'run') as run,
+            ):
+                if not online:
+                    control.return_value.snapshot.side_effect = RuntimeError('offline')
+                with self.assertRaisesRegex(RuntimeError, 'Specify --game|No running controller'):
+                    session.restart(SimpleNamespace(game=None, state_dir=None))
+                write.assert_not_called()
+                run.assert_not_called()
+
+    def test_restart_timeout_never_launches_a_second_controller(self):
+        profile = get_game('vice_city')
+        with (
+            patch.object(session, 'WalkerControl') as control,
+            patch.object(session, 'configure_logging'),
+            patch.object(session, 'read_state', return_value={}),
+            patch.object(session, 'write_state'),
+            patch.object(session.time, 'monotonic', side_effect=[0, 16]),
+            patch.object(session, 'run') as run,
+        ):
+            control.return_value.game = profile
+            control.return_value.state_dir = profile.state_dir
+            with self.assertRaisesRegex(RuntimeError, 'game was left running'):
+                session.restart(SimpleNamespace(game='vice_city', state_dir=None))
+            run.assert_not_called()
+
     def test_each_backend_owns_and_closes_its_memory_and_controller(self):
         for game in ACTIVE_GAMES:
             with self.subTest(game=game), contextlib.ExitStack() as stack:

@@ -6,7 +6,7 @@ import re
 import struct
 import zlib
 
-from core.controls import bind_action_key
+from core.controls import bind_action_key, random_hospital
 from core.missions import load_destinations
 from core.saves import Autosave as SharedAutosave
 from games import Capabilities
@@ -446,6 +446,7 @@ class Game:
         health = self.mem.unpack(ped + 0x540, "f")[0]
         if not math.isfinite(health) or health <= 0:
             return False
+        random_hospital(self.mem, "san_andreas")
         self.mem.write(ped + 0x540, struct.pack("<f", 0.0))
         return True
 

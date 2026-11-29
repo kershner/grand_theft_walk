@@ -12,7 +12,7 @@ from core.classic import (
     read_text_table,
     valid_save,
 )
-from core.controls import JUMP_SPEED, bind_action_key, can_control
+from core.controls import JUMP_SPEED, bind_action_key, can_control, random_hospital
 from core.files import sha256
 from core.navigation import Node, PedestrianGraph
 from core.saves import Autosave as SharedAutosave
@@ -192,6 +192,7 @@ class Game:
         health = self.mem.unpack(ped + 0x354, "f")[0]
         if not math.isfinite(health) or health <= 0:
             return False
+        random_hospital(self.mem, "vice_city")
         self.mem.write(ped + 0x354, struct.pack("<f", 0.0))
         return True
 
