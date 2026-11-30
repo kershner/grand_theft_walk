@@ -292,6 +292,7 @@ class WalkingPilot:
         self.water_turn = self.wall_following = False
         self.water_encounters = deque(maxlen=12)
         self.walking_speed = WalkingSpeed()
+        self.alignment_stall = None
         self.slow_turns = 0
         self.sliding_turns = 0
         self.journey = deque(maxlen=721)
@@ -316,6 +317,7 @@ class WalkingPilot:
                 logger.warning('Could not save navigation reset: %s', error)
 
     def pause(self, now, *, water=False, reset_loop=True):
+        self.alignment_stall = None
         if not water:
             if reset_loop:
                 self.reset_loop_confirmation()
@@ -785,11 +787,12 @@ class WalkingPilot:
         self.water_check_at = 0.
         self.distance_since_recovery = 0.
         self.walking_speed = WalkingSpeed()
+        self.alignment_stall = None
         self.last_position = position
         self.terrain.reset()
 
     def recover(self, position, facing, now, event, can_jump, target):
-        """Detour, try one jump, then abandon; actions share one episode."""
+        """Turn, jump, turn wider, back up and turn, then abandon."""
         if event in ('blocked', 'sliding'):
             self.confirm_loop('recovery', position, facing, now)
         if self.episode is None:
@@ -801,7 +804,7 @@ class WalkingPilot:
         if not sliding:
             episode.attempts += 1
         self.attempts = episode.attempts
-        if episode.attempts >= 3 or self.journey_time - episode.started >= 40:
+        if episode.attempts >= 5 or (sliding and self.journey_time - episode.started >= 40):
             self.replan_if_looping(position, facing, now, blocked=True)
             self.walking_speed.pause()
             return 'exploring: abandoned route after repeated wall failures'
@@ -817,6 +820,8 @@ class WalkingPilot:
         self.request_jump = event == 'blocked' and can_jump and episode.attempts == 2
         self.course = (self.course if self.request_jump else
                        self.recovery_course(facing, self.walking_speed.travel_heading if sliding else None))
+        if event == 'blocked' and episode.attempts >= 3:
+            self.course = facing + episode.side * (episode.attempts - 1) * math.pi / 6
         if self.history and self.history_session:
             self.history.event('stall_recovery' if event == 'blocked' else 'wall_sliding' if sliding else 'slow_movement',
                 dict(position=position, action='jump' if self.request_jump else 'turn',
@@ -870,6 +875,21 @@ class WalkingPilot:
         measuring = commanded and aligned and not self.water_turn and not state.get('in_water') and not replanned
         event = self.walking_speed.motion(position, now, facing, commanded=measuring,
             target=target if self.phase == 'walking' else None, wall_following=self.wall_following)
+        # Alignment releases forward input, so the commanded-motion detector
+        # cannot see a player wedged against garage geometry. Give ordinary
+        # turns six seconds, then use the same turn/jump/replan recovery as a
+        # walking stall. Heading changes alone are not physical progress.
+        if not aligned and not self.water_turn and not state.get('in_water'):
+            previous = self.alignment_stall
+            if (previous is None or not 0 <= now - previous[1] <= 1
+                    or math.dist(position, previous[2]) >= .65):
+                previous = (now, now, position)
+            self.alignment_stall = (previous[0], now, previous[2])
+            if now - previous[0] >= 6:
+                event = 'blocked'
+                self.alignment_stall = None
+        else:
+            self.alignment_stall = None
         normal_speed = (self.walking_speed.speed is not None and not self.walking_speed.sliding
                         and self.walking_speed.speed >= self.walking_speed.expected * .85)
         # Straight displacement from the recovery point cannot be inflated by circling.
@@ -882,8 +902,6 @@ class WalkingPilot:
                         attempts=self.attempts, active_seconds=self.journey_time - self.episode.started))
                 self.episode = None
                 self.attempts = 0
-            elif self.journey_time - self.episode.started >= 40:
-                event = 'blocked'
         status = None
         if event:
             status = self.recover(position, facing, now, event, can_jump, target)

@@ -33,6 +33,8 @@ WALK_SPEED_MULTIPLIER = 0.75
 JUMP_LANDING_GRACE = 3.0
 JUMP_GROUND_SETTLE = .6
 JUMP_LIMIT_PER_FIVE_MINUTES = 5
+NO_PROGRESS_SECONDS = 120
+PROGRESS_DISTANCE = 8.
 
 
 @dataclass
@@ -65,6 +67,7 @@ class Walking:
         self.aligning = self.commanded = False
         self.jump_supported = False
         self.jump_action = None
+        self.turn_backoff = None
         self.recovery_jump_request = None
         self.jump_seen_id = self.jump_history_feedback = None
         self.jump_sites = deque(maxlen=32)
@@ -91,12 +94,14 @@ class Walking:
         self.wedge_observation = None
         if mode != 'mission':
             self.explore_manual_origin = dict(state['position'])
+            self.turn_backoff = None
             self.jump_action = self.recovery_jump_request = None
         if self.pilot:
             self.pilot.reset_loop_confirmation()
         return True
 
     def stop(self):
+        self.turn_backoff = None
         self.wedge_observation = None
         self.keys.release()
         if self.pilot and self.pilot.course is not None:
@@ -124,10 +129,12 @@ class Walking:
 
     def backing_up(self, now):
         return ((self.manual_direction == 'back' and now < self.manual_until)
+                or self.turn_backoff is not None
                 or (self.jump_action is not None and self.jump_action.phase == 'back'))
 
     def pause(self, now, *, reset_loop=True):
         """Pause clocks without resetting the journey or recovery budget."""
+        self.turn_backoff = None
         self.keys.release()
         self.wedge_observation = None
         self.commanded = False
@@ -269,6 +276,29 @@ class Walking:
         self.wedge_retry_at = now + 12
         return True
 
+    def back_up_and_turn(self, state, now):
+        if self.turn_backoff is None:
+            return None
+        started, origin = self.turn_backoff
+        position = tuple(state['position'][a] for a in ('x', 'y', 'z'))
+        facing = state.get('camera_heading')
+        facing = state['heading'] if facing is None else facing
+        if (now - started >= 3 or math.dist(position[:2], origin[:2]) >= 2
+                or state.get('in_air') or not state.get('standing', True)
+                or state.get('in_water')
+                or self.pilot.water_ahead(position, facing + math.pi, now) is True):
+            self.turn_backoff = None
+            self.keys.release()
+            return None
+        self.pilot.pause(now, reset_loop=False)
+        self.commanded = False
+        error = angle_delta(self.pilot.course, facing)
+        turn = self.smooth_turn.step(-error * 160 * self.turn_multiplier, now)
+        if turn:
+            self.keys.turn(turn)
+        self.keys.set(self.walk_modifier | {'back'})
+        return 'obstacle recovery: backing up and turning'
+
     def tick(self, state, enabled, mode="free"):
         self.set_mode(mode)
         now = time.monotonic()
@@ -309,6 +339,7 @@ class Walking:
         facing = state.get('camera_heading')
         facing = state['heading'] if facing is None else facing
         if self.pilot.observe_state(state):
+            self.turn_backoff = None
             self.wedge_observation = None
             self.jump_action = self.recovery_jump_request = None
             self.navigator.reset()
@@ -329,6 +360,9 @@ class Walking:
         jumping = self.jump_motion(state, now)
         if jumping is not None:
             return jumping
+        backoff = self.back_up_and_turn(state, now)
+        if backoff is not None:
+            return backoff
         target = None
         if self.mode == 'mission' and self.pilot.phase == 'walking':
             target = self.navigator.waypoint(position, facing, state.get('interior', 0), now)
@@ -337,6 +371,7 @@ class Walking:
         if self.mode == 'free' and self.pilot.phase == 'walking' and not self.pilot.water_turn:
             self.pilot.course = self.pilot.forward_heading = facing
         previous_changes = self.pilot.route_changes
+        previous_stalls = self.pilot.stalls
         course, moving, status = self.pilot.tick(state, now,
             can_jump=self.jump_supported and jumps_here < JUMP_LIMIT_PER_FIVE_MINUTES,
             target=target, commanded=self.commanded)
@@ -346,6 +381,11 @@ class Walking:
             self.jump_sites.append((position, now))
             self.jump_action = JumpAction('back', now, position)
             return self.jump_motion(state, now)
+        if self.pilot.stalls > previous_stalls and self.pilot.attempts == 4:
+            self.turn_backoff = (now, position)
+            backoff = self.back_up_and_turn(state, now)
+            if backoff is not None:
+                return backoff
         self.navigator.observe(position, now)
         self.recoveries = self.pilot.stalls
         error = angle_delta(course, facing)
@@ -376,7 +416,8 @@ class Controller:
         self.protection = backend.RuntimeChanges(mem) if self.capabilities.protection else None
         self.respawn = Respawn(self.game, self.protection, self.session) if self.capabilities.respawn else None
         self.last_loop_respawn = float('-inf')
-        self.ungrounded_stall = None
+        self.no_progress = None
+        self.automatic_respawn_reason = None
         self.world = backend.RuntimeChanges(mem) if self.capabilities.unlock_map else None
         self.display = backend.RuntimeChanges(mem) if self.capabilities.hide_hud else None
         self.peaceful = backend.RuntimeChanges(mem) if self.capabilities.peaceful else None
@@ -656,26 +697,36 @@ class Controller:
                       and self.settings['mode'] in ('explore', 'mission') and can_control(state)
                       and not state.get('interior') and not self.movement.manual_turn
                       and not self.movement.manual_direction)
-        # A wedged ped can remain "not standing" forever, bypassing the walking
-        # pilot. Measure actual displacement independently of its jump phases.
+        missions = getattr(self, 'missions', None)
+        autonomous = autonomous and not (self.settings['mode'] == 'mission'
+                                        and missions and missions.holding)
+        # Measure displacement independently of standing, alignment and recovery
+        # actions. Backing up or jumping in the same small space is not escape.
         stalled = False
         position = state.get('position')
-        if (autonomous and position and not state.get('standing') and not state.get('in_air')
-                and not state.get('in_water') and state.get('ped_state', 0) in (0, 1)
-                and abs(state.get('vertical_speed', 0)) < .03):
+        recovering_jump = self.movement.jump_action is not None
+        if (autonomous and position and not state.get('in_water')
+                and (state.get('ped_state', 0) in (0, 1) or recovering_jump)):
             point = tuple(position[a] for a in ('x', 'y', 'z'))
-            previous = getattr(self, 'ungrounded_stall', None)
+            previous = getattr(self, 'no_progress', None)
             identity = state.get('identity')
             if (previous is None or previous[3] != identity or not 0 <= now - previous[1] <= 2
-                    or math.dist(point, previous[2]) > 1):
+                    or math.dist(point[:2], previous[2][:2]) >= PROGRESS_DISTANCE
+                    or (not state.get('in_air') and abs(point[2] - previous[2][2]) >= 3)):
                 previous = (now, now, point, identity)
-            self.ungrounded_stall = (previous[0], now, previous[2], identity)
-            stalled = now - previous[0] >= 120
+            self.no_progress = (previous[0], now, previous[2], identity)
+            stalled = now - previous[0] >= NO_PROGRESS_SECONDS
         else:
-            self.ungrounded_stall = None
+            self.no_progress = None
         loop = (pilot and pilot.loop_respawn and state.get('standing') and not state.get('in_air')
                 and self.movement.jump_action is None)
-        if autonomous and (stalled or loop) and now - self.last_loop_respawn >= 300:
+        safe = (not state.get('in_air') and not state.get('in_water')
+                and state.get('ped_state', 0) in (0, 1)
+                and abs(state.get('vertical_speed', 0)) < .03)
+        if (autonomous and safe and (stalled or loop)
+                and now - self.last_loop_respawn >= NO_PROGRESS_SECONDS):
+            self.automatic_respawn_reason = ('no progress beyond 8m for 120s' if stalled
+                                             else 'strongly confirmed navigation loop for at least 120s')
             return dict(control_request(), session=self.session)
         return None
 
@@ -704,9 +755,8 @@ class Controller:
             if automatic:
                 self.last_loop_respawn = now
                 logger.warning('Automatic random-hospital respawn: %s',
-                               'stationary ungrounded player for 120s' if self.ungrounded_stall
-                               else 'strongly confirmed navigation loop')
-                self.ungrounded_stall = None
+                               self.automatic_respawn_reason)
+                self.no_progress = None
             self.movement.stop()
             if self.movement.navigator:
                 self.movement.navigator.reset()
