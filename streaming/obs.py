@@ -1,4 +1,4 @@
-"""Reproduce the poster backgrounds in an already configured OBS collection.
+"""Configure poster backgrounds and looping bumper music in an OBS collection.
 
 Run on the OBS computer: venv/Scripts/python.exe -m streaming.obs [--check]
 """
@@ -16,6 +16,58 @@ from games import ACTIVE_GAMES, ROOT
 
 
 POSTERS = {game: f"{game}_poster_2560x1440.png" for game in ACTIVE_GAMES}
+
+
+def configure_poster_music(client, plan, *, root=ROOT, check=False):
+    """Keep themes exclusive to posters; OBS fades their audio with the scene."""
+    inputs = {row['inputName']: row for row in client.get_input_list().inputs}
+    scenes = client.get_scene_list().scenes
+    fades = [row['transitionName'] for row in client.get_scene_transition_list().transitions
+             if row['transitionKind'] == 'fade_transition']
+    if not fades:
+        raise ValueError('OBS needs a Fade scene transition for bumper music.')
+    tracks = []
+    for row in plan:
+        game = row['game']
+        name, scene = f'GTW Music - {game}', poster_scene(game)
+        path = Path(root).resolve() / 'misc' / 'music' / f'{game}_theme.mp3'
+        if not path.is_file():
+            raise ValueError(f'Missing bumper music: {path}. Copy misc/music with the application.')
+        if name in inputs and inputs[name]['inputKind'] != 'ffmpeg_source':
+            raise ValueError(f'OBS source name {name!r} is already used by a non-media input.')
+        for other in scenes:
+            matches = [item for item in client.get_scene_item_list(other['sceneName']).scene_items
+                       if item['sourceName'] == name]
+            if matches and (other['sceneName'] != scene or len(matches) > 1):
+                raise ValueError(f'{name!r} must appear only once, in {scene!r}.')
+        tracks.append((row, name, scene, path))
+    if check:
+        return
+    for row, name, scene, path in tracks:
+        settings = {'is_local_file': True, 'local_file': str(path), 'looping': True,
+                    'restart_on_activate': True, 'close_when_inactive': True,
+                    'clear_on_media_end': True, 'speed_percent': 100}
+        if name not in inputs:
+            item_id = client.create_input(scene, name, 'ffmpeg_source', settings, False).scene_item_id
+            client.set_input_volume(name, vol_db=-6.0)
+        else:
+            items = client.get_scene_item_list(scene).scene_items
+            matches = [item for item in items if item['sourceName'] == name]
+            item_id = (matches[0]['sceneItemId'] if matches else
+                       client.create_scene_item(scene, name, False).scene_item_id)
+            current = client.get_input_settings(name).input_settings
+            if any(current.get(key) != value for key, value in settings.items()):
+                client.set_input_settings(name, settings, True)
+        client.set_input_mute(name, False)
+        client.set_input_audio_monitor_type(name, 'OBS_MONITORING_TYPE_NONE')
+        client.set_scene_item_locked(scene, item_id, True)
+        # Destination overrides cover both entering the poster and returning to gameplay.
+        for target in (scene, row['scene']):
+            client.set_scene_scene_transition_override(target, fades[0], 1000)
+        client.set_scene_item_enabled(scene, item_id, True)
+        actual = client.get_input_settings(name).input_settings
+        if any(actual.get(key) != value for key, value in settings.items()):
+            raise RuntimeError(f'OBS did not confirm bumper music settings for {name!r}.')
 
 
 def poster_scene(game):
@@ -195,6 +247,7 @@ def configure_backgrounds(client, settings, *, root=ROOT, check=False):
     if len({row["scene"] for row in plan}) != len(plan):
         raise ValueError("Each game's background needs its own OBS scene.")
     configure_posters(client, plan, check=True)
+    configure_poster_music(client, plan, root=root, check=True)
     if check:
         return plan
     for row in plan:
@@ -224,6 +277,7 @@ def configure_backgrounds(client, settings, *, root=ROOT, check=False):
         if any(actual_transform.get(key) != value for key, value in transform.items()):
             raise RuntimeError(f"OBS did not confirm background scaling in {scene!r}.")
     configure_posters(client, plan)
+    configure_poster_music(client, plan, root=root)
     return plan
 
 
@@ -231,13 +285,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parameters", type=Path, default=ROOT / "parameters.json")
     parser.add_argument("--check", action="store_true", help="Show the planned setup without changing OBS")
+    parser.add_argument("--music-only", action="store_true", help="Update existing bumper music without resetting poster text")
     args = parser.parse_args()
     settings = load_parameters(args.parameters, reimport=True).get("OBS", {})
     client = obsws_python.ReqClient(host=settings.get("host", "127.0.0.1"),
                                    port=settings.get("port", 4455),
                                    password=settings.get("password", ""), timeout=10)
     try:
-        print(json.dumps(configure_backgrounds(client, settings, check=args.check), indent=2))
+        if args.music_only:
+            plan = configure_backgrounds(client, settings, check=True)
+            if not plan:
+                raise ValueError('Configure OBS.scenes and enable OBS.backgrounds first.')
+            available = {row['sceneName'] for row in client.get_scene_list().scenes}
+            if any(poster_scene(row['game']) not in available for row in plan):
+                raise ValueError('Create the bumper scenes first: run without --music-only.')
+            configure_poster_music(client, plan, check=args.check)
+        else:
+            plan = configure_backgrounds(client, settings, check=args.check)
+        print(json.dumps(plan, indent=2))
     finally:
         client.disconnect()
 

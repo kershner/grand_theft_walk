@@ -45,6 +45,42 @@ class ReadinessTests(StateTestCase):
 
 
 class OBSOwnershipTests(StateTestCase):
+    def test_poweroff_disconnects_and_requests_normal_obs_exit_even_if_stop_fails(self):
+        obs = OBS({})
+        client = obs.client = Mock()
+        obs.started_stream = True
+        client.stop_stream.side_effect = RuntimeError('unavailable')
+        with patch.object(obs, 'exit_app') as exit_app:
+            obs.close(exit_app=True)
+        client.disconnect.assert_called_once()
+        exit_app.assert_called_once()
+
+    def test_remote_obs_is_not_closed_at_local_poweroff(self):
+        with patch.object(launcher.psutil, 'process_iter') as processes:
+            OBS({'host': '192.0.2.10'}).exit_app()
+        processes.assert_not_called()
+
+    def test_local_obs_gets_window_close_and_time_to_exit(self):
+        executable = 'C:/Program Files/obs-studio/bin/64bit/obs64.exe'
+        process = Mock(pid=42, info={'name': 'obs64.exe', 'exe': executable})
+        unrelated = Mock(pid=43, info={'name': 'obs64.exe', 'exe': 'C:/other/obs64.exe'})
+        user32 = Mock()
+        def window_pid(window, pid):
+            pid._obj.value = 42
+        def window_title(window, title, length):
+            title.value = 'OBS 32 - Profile: Managed'
+        user32.GetWindowThreadProcessId.side_effect = window_pid
+        user32.GetWindowTextW.side_effect = window_title
+        user32.EnumWindows.side_effect = lambda callback, data: callback(123, data)
+        with patch.object(launcher.psutil, 'process_iter', return_value=[process, unrelated]), \
+                patch.object(launcher.ctypes, 'WinDLL', return_value=user32), \
+                patch.object(launcher.psutil, 'wait_procs', return_value=([process], [])) as wait:
+            OBS({}).exit_app()
+        user32.PostMessageW.assert_called_once_with(123, 0x0010, 0, 0)
+        wait.assert_called_once_with([process], timeout=30)
+        process.terminate.assert_not_called()
+        process.kill.assert_not_called()
+
     @patch('streaming.launch.configure_backgrounds')
     def test_reloading_owned_live_broadcast_preserves_on_air_scene_and_text(self, backgrounds):
         client = Mock()
@@ -310,7 +346,8 @@ class ScheduledBroadcastTests(StateTestCase):
             if cleanup_fails:
                 raise RuntimeError('Game did not close')
         games.close.side_effect = close_game
-        def close_obs():
+        def close_obs(*, exit_app=False):
+            events.append(('exit_obs' if exit_app else 'disconnect_obs', clock[0]))
             try:
                 obs.stop_stream()
             except RuntimeError:
@@ -353,7 +390,8 @@ class ScheduledBroadcastTests(StateTestCase):
                     launcher.run_session({'SCHEDULE': {'poster_minutes': 3}}, self.root/'parameters.json', None)
                 self.assertIn(('poweroff', self.now + 7590), events)
                 self.assertLess(events.index(('poweroff', self.now + 7590)), events.index(('stop_stream', self.now + 7590)))
-                launcher.subprocess.run.assert_called_once_with(['shutdown.exe', '/s', '/f', '/t', '10'], check=True)
+                launcher.subprocess.run.assert_called_once_with(['shutdown.exe', '/s', '/f', '/t', '90'], check=True)
+                obs.close.assert_called_once_with(exit_app=True)
                 self.assertEqual(service.terminate.call_count, 2)
                 self.assertEqual(service.wait.call_count, 2)
                 worker.shutdown.assert_called_once_with(wait=False, cancel_futures=False)

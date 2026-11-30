@@ -2,6 +2,7 @@
 
 import argparse
 import ctypes
+from ctypes import wintypes
 import json
 import logging
 import math
@@ -391,7 +392,7 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False):
                     elif schedule.data['phase'] == 'ending':
                         if now >= schedule.data['deadline'] and mode == 'prod' and schedule.data['final_stream']:
                             # Arm Windows first so cleanup errors cannot prevent poweroff.
-                            subprocess.run(['shutdown.exe', '/s', '/f', '/t', '10'], check=True)
+                            subprocess.run(['shutdown.exe', '/s', '/f', '/t', '90'], check=True)
                             poweroff = True
                             break
                         if obs is not None:
@@ -487,7 +488,7 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False):
                 if schedule.data['phase'] in ('live', 'preparing', 'starting', 'ending'):
                     publish_offline(schedule.data['game'], time.time() + schedule.BREAK_SECONDS)
                 if obs is not None:
-                    obs.close()
+                    obs.close(exit_app=poweroff)
                     schedule.data['obs_managed'] = obs.started_stream
                     schedule.save()
             finally:
@@ -635,7 +636,44 @@ class OBS:
             time.sleep(.5)
         self.started_stream = False
 
-    def close(self):
+    def exit_app(self):
+        """Ask local OBS to exit normally before Windows' forced poweroff fallback."""
+        if self.settings.get('host', '127.0.0.1') not in ('localhost', '127.0.0.1', '::1'):
+            return
+        executable = Path(self.settings.get('executable', 'C:/Program Files/obs-studio/bin/64bit/obs64.exe'))
+        processes = []
+        for process in psutil.process_iter(['name', 'exe']):
+            if ((process.info['name'] or '').lower() == executable.name.lower()
+                    and process.info['exe']
+                    and Path(process.info['exe']).resolve() == executable.resolve()):
+                processes.append(process)
+        pids = {process.pid for process in processes}
+        user32 = ctypes.WinDLL('user32', use_last_error=True)
+        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.PostMessageW.restype = wintypes.BOOL
+
+        @callback_type
+        def close_window(window, _):
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
+            if pid.value in pids:
+                title = ctypes.create_unicode_buffer(512)
+                user32.GetWindowTextW(window, title, len(title))
+                if title.value.startswith('OBS '):
+                    user32.PostMessageW(window, 0x0010, 0, 0)  # WM_CLOSE, including tray windows.
+            return True
+
+        user32.EnumWindows(close_window, 0)
+        _, alive = psutil.wait_procs(processes, timeout=30)
+        if alive:
+            logger.warning('OBS did not exit within 30 seconds; Windows shutdown remains scheduled.')
+
+    def close(self, *, exit_app=False):
         try:
             if self.started_stream and self.client is not None:
                 self.stop_stream()
@@ -643,6 +681,11 @@ class OBS:
             logger.error("Could not stop the managed OBS stream; check OBS.")
         finally:
             self.disconnect()
+            if exit_app:
+                try:
+                    self.exit_app()
+                except Exception:
+                    logger.exception('Could not close OBS cleanly before Windows shutdown.')
 
 
 if __name__ == "__main__":
