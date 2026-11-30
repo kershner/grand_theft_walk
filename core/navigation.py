@@ -279,6 +279,7 @@ class RecoveryEpisode:
     attempts: int = 0
     side: int = -1
     healthy_since: float = None
+    cycle_at: float = None
 
     def succeeded(self, position, active_time, healthy):
         dx, dy = position[0] - self.origin[0], position[1] - self.origin[1]

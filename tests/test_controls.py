@@ -347,6 +347,9 @@ class ControllerRespawnTests(StateTestCase):
     def test_confirmed_loop_uses_the_same_respawn_flow_once(self):
         self.check_respawn(automatic=True)
 
+    def test_stuck_recovery_announces_respawn_once(self):
+        self.check_respawn(automatic=True, stalled=True)
+
     def test_automatic_respawn_excludes_manual_control_unsafe_states_and_cooldown(self):
         controller = Controller.__new__(Controller)
         controller.session = 'session'
@@ -397,6 +400,16 @@ class ControllerRespawnTests(StateTestCase):
             self.assertIsNone(controller.automatic_respawn(state, now))
         self.assertIsNotNone(controller.automatic_respawn(state, 120))
 
+    def test_resetting_local_recovery_cycle_does_not_delay_no_progress_respawn(self):
+        from core.terrain import WalkingPilot
+
+        controller, state = self.stationary_controller()
+        controller.movement.pilot = WalkingPilot(SimpleNamespace())
+        for now in range(120):
+            controller.movement.pilot.reset_recovery_cycle()
+            self.assertIsNone(controller.automatic_respawn(state, now))
+        self.assertIsNotNone(controller.automatic_respawn(state, 120))
+
     def test_recovery_jumps_preserve_timer_but_respawn_waits_for_safe_landing(self):
         controller, state = self.stationary_controller()
         for now in range(123):
@@ -432,7 +445,7 @@ class ControllerRespawnTests(StateTestCase):
                 self.assertIsNone(controller.automatic_respawn(state, now), kind)
             self.assertIsNone(controller.no_progress, kind)
 
-    def check_respawn(self, automatic):
+    def check_respawn(self, automatic, stalled=False):
         with tempfile.TemporaryDirectory() as folder:
             args = SimpleNamespace(state_dir=Path(folder), walk=True, mode='free', resume_settings=True)
             write_state(args.state_dir / 'control', dict(walking=True, protection=False,
@@ -475,7 +488,9 @@ class ControllerRespawnTests(StateTestCase):
                 autosave.tick.return_value = False
                 if automatic:
                     controller.settings['mode'] = 'explore'
-                    controller.movement.pilot.loop_respawn = True
+                    controller.movement.pilot.loop_respawn = not stalled
+                    if stalled:
+                        controller.no_progress = (-110, 9, (0, 0, 0), None)
                     controller.movement.jump_action = None
                     controller.movement.manual_turn = 0
                     controller.movement.manual_direction = None
@@ -495,6 +510,12 @@ class ControllerRespawnTests(StateTestCase):
                 controller.update_game.assert_called_once()
                 self.assertTrue(controller.settings['walking'])
                 game.kill_player.assert_called_once()
+                if automatic:
+                    prefix = 'Stuck!' if stalled else 'Going in circles!'
+                    controller.missions.event.assert_called_once_with(
+                        prefix + ' Respawning at a random hospital...')
+                else:
+                    controller.missions.event.assert_not_called()
 
 
 class ClassicTurningTests(StateTestCase):

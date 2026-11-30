@@ -164,6 +164,8 @@ class Walking:
 
     def finish_jump(self, state, now):
         """Landing breaks ground connections, but preserves the recovery episode."""
+        if self.jump_action and self.jump_action.phase in ('settling', 'grace'):
+            self.pilot.reset_recovery_cycle()
         self.jump_action = self.recovery_jump_request = None
         self.navigator.break_connection()
         self.pilot.pause(now, reset_loop=False)
@@ -185,6 +187,7 @@ class Walking:
         if action.started is None:
             action.started, action.origin = now, position
         age = now - action.started
+        request = None
         grounded = state.get('standing', True) and not airborne and state['ped_state'] in (0, 1)
         self.pilot.pause(now, reset_loop=False)
         self.commanded = False
@@ -198,7 +201,6 @@ class Walking:
         elif action.phase == 'approach' and age >= .25:
             if grounded:
                 request = control_request()
-                self.recovery_jump_request = request
                 action.request_id = request['id']
                 action.phase, action.started = 'takeoff', now
             elif age >= 3:
@@ -232,6 +234,9 @@ class Walking:
             self.pilot.avoid_water(position, bearing, now)
             self.keys.release()
             return 'turning away from water'
+        if request is not None:
+            self.jump_sites.append((position, now))
+            self.recovery_jump_request = request
         self.keys.set(self.walk_modifier | {'back' if action.phase == 'back' else 'forward'})
         return {'back': 'obstacle recovery: backing up for jump',
                 'approach': 'obstacle recovery: approaching jump',
@@ -277,6 +282,7 @@ class Walking:
                 or state.get('in_water')
                 or self.pilot.water_ahead(position, facing + math.pi, now) is True):
             self.turn_backoff = None
+            self.pilot.reset_recovery_cycle()
             self.keys.release()
             return None
         self.pilot.pause(now, reset_loop=False)
@@ -358,10 +364,9 @@ class Walking:
             can_jump=self.jump_supported and jumps_here < JUMP_LIMIT_PER_FIVE_MINUTES,
             commanded=self.commanded)
         if self.pilot.request_jump:
-            self.jump_sites.append((position, now))
             self.jump_action = JumpAction('back', now, position)
             return self.jump_motion(state, now)
-        if self.pilot.stalls > previous_stalls and self.pilot.attempts == 4:
+        if self.pilot.stalls > previous_stalls and self.pilot.attempts == 3:
             self.turn_backoff = (now, position)
             backoff = self.back_up_and_turn(state, now)
             if backoff is not None:
@@ -702,6 +707,9 @@ class Controller:
                 and now - self.last_loop_respawn >= NO_PROGRESS_SECONDS):
             self.automatic_respawn_reason = ('no progress beyond 8m for 120s' if stalled
                                              else 'strongly confirmed navigation loop for at least 120s')
+            self.automatic_respawn_message = (
+                'Stuck!' if stalled else 'Going in circles!'
+            ) + ' Respawning at a random hospital...'
             return dict(control_request(), session=self.session)
         return None
 
@@ -731,6 +739,7 @@ class Controller:
                 self.last_loop_respawn = now
                 logger.warning('Automatic random-hospital respawn: %s',
                                self.automatic_respawn_reason)
+                self.missions.event(self.automatic_respawn_message)
                 self.no_progress = None
             self.movement.stop()
             if self.jump:
