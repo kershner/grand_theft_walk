@@ -2,7 +2,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from core.classic import main_pedestrian_network
 from core.files import sha256
@@ -99,6 +99,43 @@ class SeedTests(unittest.TestCase):
 
 
 class CameraBindingTests(unittest.TestCase):
+
+    def camera_memory(self):
+        mem = MemoryFixture()
+        module = {"base": 0x5000000, "size": 0x356000, "path": Path("FirstPersonIII.asi")}
+        mem.module = lambda name: module
+        address = module["base"] + iii.CAMERA_NEAR_CLIP_INSTRUCTION
+        mem.write(address, iii.CAMERA_NEAR_CLIP_PREFIX + struct.pack("<f", 0.01))
+        return mem, module, address
+
+    def test_startup_fixes_per_frame_near_clip_and_can_repeat(self):
+        mem, module, address = self.camera_memory()
+        with patch.object(iii, "sha256", return_value=iii.CAMERA_MODULE_SHA256):
+            iii.initialize_camera_provider(mem)
+            self.assertEqual(mem.read(address, 10), iii.CAMERA_NEAR_CLIP_PREFIX + struct.pack("<f", 0.3))
+            self.assertEqual(mem.u32(module["base"] + 0x355940), iii.CAMERA)
+            writes = dict(mem.data)
+            iii.initialize_camera_provider(mem)
+            self.assertEqual(mem.data, writes)
+
+    def test_changed_instruction_is_rejected_before_startup_writes(self):
+        for offset, value in ((0, b"\x90"), (6, struct.pack("<f", 0.5))):
+            with self.subTest(offset=offset):
+                mem, module, address = self.camera_memory()
+                mem.write(address + offset, value)
+                original = dict(mem.data)
+                with patch.object(iii, "sha256", return_value=iii.CAMERA_MODULE_SHA256):
+                    with self.assertRaisesRegex(RuntimeError, "near clip instruction"):
+                        iii.initialize_camera_provider(mem)
+                self.assertEqual(mem.data, original)
+
+    def test_attach_fixes_camera_before_it_can_activate(self):
+        mem, module, address = self.camera_memory()
+        with patch.object(iii, "sha256", return_value=iii.CAMERA_MODULE_SHA256), patch.object(iii.Game, "snapshot", return_value={"ready": False}):
+            camera = iii.FirstPersonCamera(mem)
+            self.assertFalse(camera.apply(True))
+            self.assertIsNone(camera.error)
+        self.assertEqual(mem.read(address + 6, 4), struct.pack("<f", 0.3))
 
     def test_unpinned_module_is_rejected_before_memory_changes(self):
         with tempfile.TemporaryDirectory() as folder:

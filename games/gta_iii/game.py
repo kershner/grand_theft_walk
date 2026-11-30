@@ -313,7 +313,26 @@ class Autosave(SharedAutosave):
 CAMERA_MODULE = "FirstPersonIII.asi"
 CAMERA_MODULE_SHA256 = "95e4297221206e8be734f9defa074522fd441ce25df57cfd9e519835d5039327"
 CAMERA_ACTIVE = 0x334445
+CAMERA_NEAR_CLIP_INSTRUCTION = 0x3F81
+CAMERA_NEAR_CLIP_PREFIX = b"\xc7\x80\x80\x00\x00\x00"
+CAMERA_NEAR_CLIP = struct.pack("<f", 0.3)
 PED_ZOOM_INDICATOR = CAMERA + 0x160
+
+
+def fix_camera_near_clip(memory, module):
+    """Replace the pinned provider's per-frame 0.01 near plane with 0.3.
+
+    Patch the instruction once, rather than racing the renderer by writing the
+    live camera every controller tick. Keep the installed ASI hash unchanged.
+    Call only after verifying the provider's file hash and loaded image size.
+    """
+    address = module["base"] + CAMERA_NEAR_CLIP_INSTRUCTION
+    instruction = memory.read(address, 10)
+    if (instruction[:6] != CAMERA_NEAR_CLIP_PREFIX or
+            instruction[6:] not in (struct.pack("<f", 0.01), CAMERA_NEAR_CLIP)):
+        raise RuntimeError("Unexpected GTA III first person near clip instruction")
+    if instruction[6:] != CAMERA_NEAR_CLIP:
+        memory.write_code(address + 6, CAMERA_NEAR_CLIP)
 
 
 def initialize_camera_provider(memory):
@@ -331,6 +350,7 @@ def initialize_camera_provider(memory):
     current = {offset: memory.u32(module["base"] + offset) for offset in bindings}
     if any(value not in (0, bindings[offset]) for offset, value in current.items()):
         raise RuntimeError("Unexpected GTA III camera provider reference")
+    fix_camera_near_clip(memory, module)
     for offset, address in bindings.items():
         if not current[offset]:
             memory.write(module["base"] + offset, struct.pack("<I", address))
@@ -353,6 +373,7 @@ class FirstPersonCamera:
                 if (module["size"] <= CAMERA_ACTIVE or
                         sha256(module["path"]) != CAMERA_MODULE_SHA256):
                     raise RuntimeError("Unsupported GTA III first person mod")
+                fix_camera_near_clip(self.mem, module)
                 self.bound = module
                 self.original = self.phase = None
             if not can_control(Game(self.mem, zones=[]).snapshot()):

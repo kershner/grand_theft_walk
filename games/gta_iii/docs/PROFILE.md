@@ -38,6 +38,18 @@ only null references at RVAs 0x355940/0x355944 to the provider's own 1.1 constru
 values before loading the world. Unknown nonzero references or another module
 hash stop startup. The provider's binary is unmodified.
 
+The provider normally forces the RenderWare near plane to 0.01 each frame,
+causing distant waterfront surfaces to z-fight. Startup and controller attachment
+replace only that instruction's float immediate with 0.3 at module RVA 0x3F87,
+after checking the pinned file hash and instruction at RVA 0x3F81. The installed
+ASI stays unchanged; unknown instructions are rejected. This avoids racing the
+renderer with per-tick camera writes. A standalone comparison in the same scene
+removed the waterfront artifacts at 0.1; a further comparison at 0.3, 0.5,
+and 0.9 addressed the remaining bridge/building artifacts. Keep 0.3 to limit
+close-up clipping. Restoring 0.01 reproduced the original artifacts;
+the far plane stayed at approximately 2000. Close-up/body clipping still depends
+on the camera position.
+
 HUD hiding uses CHud::m_Wants_To_Draw_Hud at 0x95CF41, verified in the 1.1 draw
 routine. This suppresses the health/armour, weapon, money, clock, wanted stars,
 and radar without disabling frontend menus. The shared masked-write tracker
