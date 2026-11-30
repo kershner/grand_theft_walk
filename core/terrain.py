@@ -251,7 +251,7 @@ class TerrainProbe:
 
 
 class WalkingPilot:
-    """One steering and recovery policy for exploration and mission waypoints.
+    """Steering and recovery for free walking and exploration.
 
     Unknown terrain does not gate ordinary walking. Confirmed water stops it;
     collision queries also decide when a detour can rejoin its original course.
@@ -791,12 +791,12 @@ class WalkingPilot:
         self.last_position = position
         self.terrain.reset()
 
-    def recover(self, position, facing, now, event, can_jump, target):
+    def recover(self, position, facing, now, event, can_jump):
         """Turn, jump, turn wider, back up and turn, then abandon."""
         if event in ('blocked', 'sliding'):
             self.confirm_loop('recovery', position, facing, now)
         if self.episode is None:
-            self.episode = RecoveryEpisode(position, self.forward_heading, self.journey_time, target)
+            self.episode = RecoveryEpisode(position, self.forward_heading, self.journey_time)
             if event == 'sliding' and self.walking_speed.travel_heading is not None:
                 self.episode.side = 1 if angle_delta(self.walking_speed.travel_heading, facing) > 0 else -1
         episode = self.episode
@@ -847,7 +847,7 @@ class WalkingPilot:
         self.last_position, self.last_identity = position, identity
         return changed
 
-    def tick(self, state, now, *, can_jump=False, target=None, commanded=True):
+    def tick(self, state, now, *, can_jump=False, commanded=True):
         self.observe_state(state)
         position = self.last_position
         facing = state.get('camera_heading')
@@ -859,8 +859,6 @@ class WalkingPilot:
             self.course = self.departure_course(position, facing)
             if self.forward_heading is None:
                 self.forward_heading = self.course
-        if target is not None and self.phase == 'walking' and not self.water_turn:
-            self.course = self.forward_heading = heading_to(position, target)
         avoided_hazard = self.avoid_hazards(position, facing)
         self.request_jump = False
         self.terrain.sensor.pump(now)
@@ -874,7 +872,7 @@ class WalkingPilot:
         aligned = abs(angle_delta(self.course, facing)) <= .25
         measuring = commanded and aligned and not self.water_turn and not state.get('in_water') and not replanned
         event = self.walking_speed.motion(position, now, facing, commanded=measuring,
-            target=target if self.phase == 'walking' else None, wall_following=self.wall_following)
+            wall_following=self.wall_following)
         # Alignment releases forward input, so the commanded-motion detector
         # cannot see a player wedged against garage geometry. Give ordinary
         # turns six seconds, then use the same turn/jump/replan recovery as a
@@ -904,7 +902,7 @@ class WalkingPilot:
                 self.attempts = 0
         status = None
         if event:
-            status = self.recover(position, facing, now, event, can_jump, target)
+            status = self.recover(position, facing, now, event, can_jump)
         water_aligned = abs(angle_delta(self.course, facing)) <= .2
         water = self.water_ahead(position, facing, now) if not self.water_turn or water_aligned else None
         if water:
@@ -929,8 +927,7 @@ class WalkingPilot:
         if self.phase == 'detouring' and self.episode is None:
             self.phase = 'walking'
             self.wall_following = False
-            if target is None:
-                self.forward_heading = self.course
+            self.forward_heading = self.course
         moving = not self.water_turn
         if not moving:
             self.pause(now, water=True)

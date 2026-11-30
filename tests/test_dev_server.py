@@ -72,6 +72,32 @@ class ChatFixture(StateTestCase):
 class ChatProtocolContract:
     """Game identity, capability discovery, and session isolation for each adapter."""
 
+    def test_mission_reports_status_without_changing_controls(self):
+        self.state['missions'] = {'active': {'name': 'Ocean Beach', 'position': [1, 102, 3]}}
+        self.write('state', self.state)
+        for mode in ('free', 'explore'):
+            self.set_mode(mode)
+            before = self.control()
+            self.command('mission')
+            message = self.client.get('/chat').json['messages'][-1]
+            self.assertEqual(message, 'Mission: Travel to Ocean Beach • 328 ft away')
+            self.assertEqual(self.control(), before)
+            self.command('info')
+            self.assertIn(message, self.client.get('/chat').json['messages'][-1])
+        self.state['camera_heading'] = 0.
+        self.write('state', self.state)
+        self.command('mission')
+        self.assertIn('\u2191 328 ft away', self.client.get('/chat').json['messages'][-1])
+        self.assertFalse(self.voting.vote.active)
+
+    def test_mission_without_active_destination_and_invalid_mode(self):
+        self.command('mission')
+        self.assertEqual(self.client.get('/chat').json['messages'][-1], 'Mission: None active.')
+        before = self.control()
+        self.command('mode mission')
+        self.assertIn('[free|explore]', self.client.get('/chat').json['messages'][-1])
+        self.assertEqual(self.control(), before)
+
     def test_all_radio_actions_apply_immediately_without_a_vote(self):
         for action in ('on', 'off', 'next', 'prev', 'random'):
             with self.subTest(action=action):
@@ -166,7 +192,7 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
 
 
     def test_view_commands_work_in_all_modes_without_replacing_steering(self):
-        for mode in ("free", "mission", "explore"):
+        for mode in ("free", "explore"):
             for walking in (False, True):
                 settings = dict(
                     self.settings,

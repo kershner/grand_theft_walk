@@ -1,8 +1,7 @@
-"""Pedestrian path parsing, mission junctions, and smooth turning."""
+"""Pedestrian path parsing, smooth turning."""
 
 from tests.fixtures import StateTestCase
 import math
-import random
 import struct
 import tempfile
 import unittest
@@ -13,7 +12,6 @@ from core.exploration import ExploreNavigator
 from core.navigation import (
     Node,
     PedestrianGraph,
-    PedestrianNavigator,
     SmoothTurn,
     angle_delta,
     heading_to,
@@ -67,15 +65,13 @@ class GraphTests(StateTestCase):
 
 
 class ExplorationMemoryTests(StateTestCase):
-    def test_cleanup_preserves_coverage_mission_visits_and_trail_breaks(self):
+    def test_cleanup_preserves_coverage_and_trail_breaks(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'exploration'
             navigator = ExploreNavigator(graph_fixture(), memory_path=path)
             navigator.observe((0, 0, 0), 0)
             navigator.break_connection()
             navigator.observe((15, 0, 0), 1)
-            navigator.visits[(0, 1)] = 2
-            navigator.edge_visits[((0, 0), (0, 1))] = 3
             navigator.save_memory(2, force=True)
             # Old records must neither affect reload nor be deleted from a live DB.
             with navigator.store.connect() as db:
@@ -85,8 +81,6 @@ class ExplorationMemoryTests(StateTestCase):
                            (navigator.store.scope, 'failures', '[0,0,0]', 99))
             restored = ExploreNavigator(graph_fixture(), memory_path=path)
             self.assertEqual(restored.coverage, navigator.coverage)
-            self.assertEqual(restored.visits, navigator.visits)
-            self.assertEqual(restored.edge_visits, navigator.edge_visits)
             self.assertEqual(list(restored.recent_ground), [(0, 0, 0), (15, 0, 0)])
             self.assertEqual(restored.store.load()['trail_connections'], [False, False])
             self.assertNotIn('failures', restored.store.load())
@@ -111,28 +105,6 @@ class SmoothTurnTests(StateTestCase):
         for i in range(1, 25):
             turn.step(-160, 1.0 + i * 0.05)
         self.assertLess(turn.velocity, 0)
-
-
-class NavigatorTests(StateTestCase):
-
-
-    def setUp(self):
-        self.navigator = PedestrianNavigator(graph_fixture(), rng=random.Random(0))
-        self.navigator.target, self.navigator.previous = (0, 0), (0, 1)
-
-
-    def test_left_and_right_are_consumed_at_next_junction(self):
-        self.navigator.turn = "left"
-        self.assertEqual(self.navigator.waypoint((0, 0, 0), 0, 0, 0), (-6, 0, 0))
-        self.assertIsNone(self.navigator.turn)
-        self.setUp()
-        self.navigator.turn = "right"
-        self.assertEqual(self.navigator.waypoint((0, 0, 0), 0, 0, 0), (6, 0, 0))
-        self.assertTrue(self.navigator.crossing)
-
-    def test_reverses_on_a_real_dead_end(self):
-        self.navigator.target, self.navigator.previous = (0, 4), (0, 0)
-        self.assertEqual(self.navigator.waypoint((0, 6, 0), 0, 0, 0), (0, 0, 0))
 
 
 if __name__ == "__main__":

@@ -368,7 +368,7 @@ class ControllerRespawnTests(StateTestCase):
             setattr(controller.movement, field, 0 if field == 'manual_turn' else None)
         controller.settings['mode'] = 'free'
         self.assertIsNone(controller.automatic_respawn(state, 100))
-        controller.settings.update(mode='mission', walking=False)
+        controller.settings.update(mode='explore', walking=False)
         self.assertIsNone(controller.automatic_respawn(state, 100))
         controller.settings['walking'] = True
         controller.last_loop_respawn = 0
@@ -421,13 +421,10 @@ class ControllerRespawnTests(StateTestCase):
                     state['position']['x'] = now * (.1 if kind == 'slow_walking' else 1.)
                 self.assertIsNone(controller.automatic_respawn(state, now), kind)
 
-    def test_mission_hold_and_manual_input_do_not_count_as_stalls(self):
-        for kind in ('mission', 'manual_turn', 'manual_direction', 'disabled'):
+    def test_manual_input_and_disabled_walking_do_not_count_as_stalls(self):
+        for kind in ('manual_turn', 'manual_direction', 'disabled'):
             controller, state = self.stationary_controller()
-            if kind == 'mission':
-                controller.settings['mode'] = 'mission'
-                controller.missions = SimpleNamespace(holding=True)
-            elif kind == 'disabled':
+            if kind == 'disabled':
                 controller.settings['walking'] = False
             else:
                 setattr(controller.movement, kind, 1 if kind == 'manual_turn' else 'back')

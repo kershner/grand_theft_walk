@@ -18,7 +18,7 @@ LOG_MAX_BYTES = 1024 * 1024
 LOG_BACKUPS = 2
 DEFAULT_STATE_DIR = get_game().state_dir
 PROTOCOL_VERSION = 1
-MODES = ("free", "explore", "mission")
+MODES = ("free", "explore")
 DIRECTIONS = {"left", "right", "forward", "back", "up", "down"}
 VIEW_COMMANDS = {"up", "down", "center"}
 MOVEMENT_COMMANDS = DIRECTIONS | {"walk", "stop", "jump", "drop", "center"}
@@ -30,7 +30,7 @@ DEFAULTS = {
     "protection": True,
     "unlock_map": True,
     "quit": False,
-    "mode": "mission",
+    "mode": "explore",
     "peaceful": True,
     "autosave": True,
     "first_person": False,
@@ -107,10 +107,6 @@ def read_controls(path, settings):
             settings[key] = requested[key]
 
 
-class NavigationModeError(RuntimeError):
-    """A movement command needs a different navigation mode."""
-
-
 class UnsupportedCommandError(RuntimeError):
     """The active backend does not implement the requested command."""
 
@@ -173,10 +169,6 @@ class WalkerControl:
             settings = read_state(path)
             if settings.get("quit"):
                 raise RuntimeError("The walker controller is stopping; please wait.")
-            if name == "back" and settings.get("mode") == "mission":
-                raise NavigationModeError(
-                    f"Back is unavailable in {settings.get('mode')} mode. Use !mode free for manual movement."
-                )
             if name in MOVEMENT_COMMANDS:
                 queue_movement(settings, name, int(args[0]) if args else 1)
             elif name == "respawn":
@@ -187,6 +179,8 @@ class WalkerControl:
                 settings["radio"] = dict(control_request(), action=args[0],
                                           session=state.get("session", state.get("pid", "controller")))
             elif name == "mode":
+                if len(args) != 1 or args[0] not in MODES:
+                    raise ValueError("Use !mode <free|explore>.")
                 settings["mode"] = args[0]
             elif name == "camera":
                 settings["first_person"] = (

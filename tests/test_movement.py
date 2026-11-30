@@ -498,7 +498,6 @@ class RecoveryTests(StateTestCase):
         with patch('core.controller.Keys'):
             movement = Walking(graph)
         movement.terrain = self.terrain
-        movement.navigator.set_destination((0, 1))
         movement.set_mode(mode)
         movement.pilot = WalkingPilot(self.terrain)
         movement.pilot.water_ahead = Mock(return_value=False)
@@ -509,51 +508,49 @@ class RecoveryTests(StateTestCase):
             return movement.tick(self.state, enabled, movement.mode)
 
     def test_brief_alignment_and_deliberate_stop_do_not_trigger_recovery(self):
-        for mode in ('explore', 'mission'):
-            movement = self.movement(mode)
-            movement.pilot.course = movement.pilot.forward_heading = 1.5
-            if mode == 'mission':
-                self.state['heading'] = self.state['camera_heading'] = 1.5
-            for frame in range(51):
-                self.tick(movement, frame / 10)
-            self.assertEqual(movement.pilot.stalls, 0, mode)
-            self.assertIsNone(movement.jump_action)
-            for frame in range(51, 151):
-                self.tick(movement, frame / 10, False)
-            self.assertEqual(movement.pilot.stalls, 0, mode)
-            self.state['heading'] = self.state['camera_heading'] = 0.
+        mode = 'explore'
+        movement = self.movement(mode)
+        movement.pilot.course = movement.pilot.forward_heading = 1.5
+        for frame in range(51):
+            self.tick(movement, frame / 10)
+        self.assertEqual(movement.pilot.stalls, 0, mode)
+        self.assertIsNone(movement.jump_action)
+        for frame in range(51, 151):
+            self.tick(movement, frame / 10, False)
+        self.assertEqual(movement.pilot.stalls, 0, mode)
+        self.state['heading'] = self.state['camera_heading'] = 0.
 
     def test_stationary_alignment_uses_normal_detour_jump_and_replan(self):
-        for mode in ('explore', 'mission'):
-            movement = self.movement(mode)
-            movement.jump_supported = True
-            pilot = movement.pilot
-            pilot.course = pilot.forward_heading = 1.5
-            pilot.phase = 'detouring'
-            phases = set()
-            attempts = []
-            backed_up = False
-            for frame in range(601):
-                self.tick(movement, frame / 10)
-                phases.add(movement.jump_action.phase if movement.jump_action else pilot.phase)
-                if pilot.attempts and (not attempts or attempts[-1] != pilot.attempts):
-                    attempts.append(pilot.attempts)
-                if movement.turn_backoff is not None:
-                    backed_up = True
-                    self.assertEqual(pilot.attempts, 4, mode)
-                    self.assertIsNone(movement.jump_action)
-                    self.assertIn('back', movement.keys.set.call_args.args[0])
-                if movement.recovery_jump_request:
-                    movement.jump_feedback(movement.recovery_jump_request['id'], 'failed')
-                if pilot.route_changes:
-                    break
-            self.assertGreater(pilot.stalls, 0, mode)
-            self.assertEqual(attempts, [1, 2, 3, 4], mode)
-            self.assertTrue(backed_up, mode)
-            self.assertIn('back', phases, mode)
-            self.assertEqual(len(movement.jump_sites), 1, mode)
-            self.assertEqual(pilot.route_change_reason, 'repeated wall failures', mode)
-            self.assertFalse(pilot.loop_respawn, mode)
+        mode = 'explore'
+        movement = self.movement(mode)
+        movement.jump_supported = True
+        pilot = movement.pilot
+        pilot.course = pilot.forward_heading = 1.5
+        pilot.phase = 'detouring'
+        phases = set()
+        attempts = []
+        backed_up = False
+        for frame in range(601):
+            self.tick(movement, frame / 10)
+            phases.add(movement.jump_action.phase if movement.jump_action else pilot.phase)
+            if pilot.attempts and (not attempts or attempts[-1] != pilot.attempts):
+                attempts.append(pilot.attempts)
+            if movement.turn_backoff is not None:
+                backed_up = True
+                self.assertEqual(pilot.attempts, 4, mode)
+                self.assertIsNone(movement.jump_action)
+                self.assertIn('back', movement.keys.set.call_args.args[0])
+            if movement.recovery_jump_request:
+                movement.jump_feedback(movement.recovery_jump_request['id'], 'failed')
+            if pilot.route_changes:
+                break
+        self.assertGreater(pilot.stalls, 0, mode)
+        self.assertEqual(attempts, [1, 2, 3, 4], mode)
+        self.assertTrue(backed_up, mode)
+        self.assertIn('back', phases, mode)
+        self.assertEqual(len(movement.jump_sites), 1, mode)
+        self.assertEqual(pilot.route_change_reason, 'repeated wall failures', mode)
+        self.assertFalse(pilot.loop_respawn, mode)
 
     def test_back_up_turn_stops_at_water_or_displacement_and_cancels_on_pause(self):
         for kind in ('water', 'distance', 'timeout', 'pause', 'manual'):
@@ -614,30 +611,28 @@ class RecoveryTests(StateTestCase):
             self.assertEqual(pilot.stalls, 0, kind)
             self.state['position'] = dict(x=0., y=0., z=0.)
 
-    def test_mission_and_exploration_share_detour_then_jump_then_abandon(self):
-        for mode in ('explore', 'mission'):
-            movement = self.movement(mode)
-            movement.jump_supported = True
-            phases = set()
-            failed_jump = False
-            for frame in range(401):
-                if movement.pilot.course is not None:
-                    self.state['heading'] = self.state['camera_heading'] = movement.pilot.course
-                self.tick(movement, frame / 10)
-                phases.add(movement.jump_action.phase if movement.jump_action else movement.pilot.phase)
-                if movement.recovery_jump_request:
-                    movement.jump_feedback(movement.recovery_jump_request['id'], 'failed')
-                    failed_jump = True
-                if movement.pilot.route_changes:
-                    break
-            self.assertIn('detouring', phases, mode)
-            self.assertIn('back', phases, mode)
-            self.assertTrue(failed_jump, mode)
-            self.assertEqual(movement.pilot.route_changes, 1, mode)
-            self.assertLessEqual(len(movement.jump_sites), 1, mode)
-            if mode == 'mission':
-                self.assertTrue(movement.navigator.avoided)
-            self.state['heading'] = self.state['camera_heading'] = 0.
+    def test_exploration_uses_detour_then_jump_then_abandon(self):
+        mode = 'explore'
+        movement = self.movement(mode)
+        movement.jump_supported = True
+        phases = set()
+        failed_jump = False
+        for frame in range(401):
+            if movement.pilot.course is not None:
+                self.state['heading'] = self.state['camera_heading'] = movement.pilot.course
+            self.tick(movement, frame / 10)
+            phases.add(movement.jump_action.phase if movement.jump_action else movement.pilot.phase)
+            if movement.recovery_jump_request:
+                movement.jump_feedback(movement.recovery_jump_request['id'], 'failed')
+                failed_jump = True
+            if movement.pilot.route_changes:
+                break
+        self.assertIn('detouring', phases, mode)
+        self.assertIn('back', phases, mode)
+        self.assertTrue(failed_jump, mode)
+        self.assertEqual(movement.pilot.route_changes, 1, mode)
+        self.assertLessEqual(len(movement.jump_sites), 1, mode)
+        self.state['heading'] = self.state['camera_heading'] = 0.
 
     def test_episode_survives_pause_and_failed_takeoff(self):
         movement = self.movement()
@@ -678,17 +673,17 @@ class RecoveryTests(StateTestCase):
         self.assertEqual(movement.pilot.stalls, 0)
 
     def test_stationary_unsupported_state_becomes_remembered_terrain(self):
-        for mode in ('explore', 'mission'):
-            movement = self.movement(mode)
-            self.state.update(standing=False, in_air=False, vertical_speed=-.0002)
-            movement.jump_action = JumpAction('settling', 0., (0., 0., 0.))
-            for frame in range(42):
-                self.tick(movement, frame / 10)
-            self.assertIsNone(movement.jump_action, mode)
-            self.assertEqual(list(movement.pilot.hazards), [(0., 0., 0.)], mode)
-            self.assertGreater(abs(angle_delta(movement.pilot.course, 0.)), math.pi / 2)
-            self.assertEqual(movement.pilot.stalls, 1)
-            self.assertEqual(movement.pilot.route_change_reason, 'stationary unsupported player')
+        mode = 'explore'
+        movement = self.movement(mode)
+        self.state.update(standing=False, in_air=False, vertical_speed=-.0002)
+        movement.jump_action = JumpAction('settling', 0., (0., 0., 0.))
+        for frame in range(42):
+            self.tick(movement, frame / 10)
+        self.assertIsNone(movement.jump_action, mode)
+        self.assertEqual(list(movement.pilot.hazards), [(0., 0., 0.)], mode)
+        self.assertGreater(abs(angle_delta(movement.pilot.course, 0.)), math.pi / 2)
+        self.assertEqual(movement.pilot.stalls, 1)
+        self.assertEqual(movement.pilot.route_change_reason, 'stationary unsupported player')
 
     def test_wedge_detection_excludes_falls_motion_pauses_and_manual_input(self):
         for kind in ('airborne', 'falling', 'moving', 'paused', 'disabled', 'manual', 'water'):
@@ -705,9 +700,9 @@ class RecoveryTests(StateTestCase):
                 self.assertFalse(movement.pilot.hazards)
         self.state.update(paused=False, in_water=False)
 
-    def test_learned_hazard_survives_restart_and_changes_future_mission_course(self):
+    def test_learned_hazard_survives_restart_and_changes_future_exploration_course(self):
         history = NavigationHistory('test-navigation')
-        movement = self.movement('mission')
+        movement = self.movement()
         movement.pilot.history = history
         self.state.update(pid=123, identity='player')
         movement.pilot.observe_state(self.state)
@@ -716,7 +711,7 @@ class RecoveryTests(StateTestCase):
         # A new pilot and game session must still know about this failed spot.
         pilot = WalkingPilot(self.terrain, history=NavigationHistory('test-navigation'))
         self.state.update(pid=456, standing=True, in_air=False)
-        course, _, _ = pilot.tick(self.state, 1., target=(0., 20., 0.))
+        course, _, _ = pilot.tick(self.state, 1.)
         self.assertEqual(list(pilot.hazards), [(0., 5., 0.)])
         self.assertFalse(pilot.hazard_ahead((0., 0., 0.), course))
         self.assertGreater(abs(angle_delta(course, 0.)), .2)
@@ -860,19 +855,3 @@ class RecoveryTests(StateTestCase):
         for frame in range(1, 51):
             self.tick(movement, frame / 10, False)
         movement.pilot.clear_route_history.assert_called_once_with('walking paused')
-
-
-    def test_waypoint_watchdog_excludes_pauses_but_retains_accumulated_no_progress(self):
-        monitor = WalkingSpeed()
-        events = []
-        for frame in range(211):
-            now = frame / 10
-            commanded = not 5 <= now < 15
-            walked = now if now < 5 else max(5., now - 10)
-            event = monitor.motion((walked, 0., 0.), now, -math.pi / 2,
-                                   commanded=commanded, target=(0., 100., 0.))
-            if event:
-                events.append((now, event))
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0][1], 'blocked')
-        self.assertGreaterEqual(events[0][0], 20.)

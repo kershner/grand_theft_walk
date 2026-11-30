@@ -14,7 +14,6 @@ from core.runtime import (
     DIRECTIONS,
     MODES,
     MOVEMENT_COMMANDS,
-    NavigationModeError,
     UnsupportedCommandError,
     WalkerControl,
     chat_ready,
@@ -28,12 +27,12 @@ from games import get_game
 HELP = {
     "walk": "!walk (!w) • Start walking.",
     "stop": "!stop (!s) • Stop walking.",
-    "left": "!left [1-100] (!l) • Turn left; take the next left in mission mode. Default: 1.",
-    "right": "!right [1-100] (!r) • Turn right; take the next right in mission mode. Default: 1.",
+    "left": "!left [1-100] (!l) • Turn left. Default: 1.",
+    "right": "!right [1-100] (!r) • Turn right. Default: 1.",
     "up": "!up [1-100] (!u) • Look up. Default: 1.",
     "down": "!down [1-100] (!d) • Look down. Default: 1.",
     "center": "!center • Level the view.",
-    "forward": "!forward [1-100] (!f) • Walk forward for N seconds; go straight in mission mode. Default: 1.",
+    "forward": "!forward [1-100] (!f) • Walk forward for N seconds. Default: 1.",
     "back": "!back [1-100] (!b) • Walk backward for N seconds (free/explore). Default: 1.",
     "drop": "!drop • Release a ledge (San Andreas).",
     "jump": "!jump (!j) • High jump. Must be on foot and grounded.",
@@ -41,10 +40,10 @@ HELP = {
     "radio": f"!radio [on|off|next|prev|random] • Random toggles {RANDOM_INTERVAL_SECONDS / 60:g}-min station changes. Next/prev keep the timer; on/off disable random.",
     "yes": "!yes • Vote yes.",
     "no": "!no • Vote no.",
-    "mode": "!mode [free|explore|mission] • Set navigation mode.",
+    "mode": "!mode [free|explore] • Set navigation mode.",
     "free": "!free • Manual roaming.",
     "explore": "!explore • Roam automatically around obstacles.",
-    "mission": "!mission • Walk to the current mission.",
+    "mission": "!mission • Show the mission and distance.",
     "camera": "!camera [first|third] • Toggle or choose the view.",
     "help": "!help [command] • List commands or show usage.",
     "more": "!more • List more commands.",
@@ -251,7 +250,7 @@ class ChatBot:
             viewer = getattr(author, "name", None) or getattr(author, "id", None)
             viewer = str(viewer) if viewer else ""
             reply = self._reply(name, args, viewer, activity=True)
-        except (NavigationModeError, UnsupportedCommandError) as error:
+        except UnsupportedCommandError as error:
             reply = str(error)
         except (OSError, ValueError, RuntimeError) as error:
             reply = str(error)
@@ -379,6 +378,8 @@ class ChatBot:
 
         if name == "info":
             return self._info_reply()
+        if name == "mission":
+            return self._mission_reply(state)
 
         if name in {"yes", "no"}:
             return self.command_voting.cast(viewer, name)
@@ -390,12 +391,6 @@ class ChatBot:
         settings = self.control.request(name, args)
         if name in {"walk", "stop"}:
             return "Autowalk toggled"
-        if name in {"left", "right", "forward"} and settings["mode"] == "mission":
-            hint = "Use !mode free for manual movement."
-            if not settings["walking"]:
-                hint = "Use !walk to continue or !mode free for manual movement."
-            action = 'course change requested' if settings['mode'] == 'explore' else 'direction queued for the next junction'
-            return f"{settings['mode'].capitalize()} mode: {action}. {hint}"
         if name == "mode":
             return f"Navigation mode: {settings['mode']}."
         if name == "camera":
@@ -442,16 +437,17 @@ class ChatBot:
             parts.append(location)
         settings = state.get("settings", {})
         parts.append(f"mode: {settings.get('mode', 'unknown')}")
-        mission = state.get("missions", {}).get("active")
-        if mission:
-            parts.extend(
-                (
-                    f"Current mission: Travel to {mission['name']}",
-                    mission_distance(state, mission),
-                )
-            )
+        if state.get("missions", {}).get("active"):
+            parts.append(self._mission_reply(state))
         countdown = schedule_countdown(self._schedule())
         if countdown:
             parts.append(countdown)
         parts.append("Type !help for commands")
         return " • ".join(parts)
+
+    @staticmethod
+    def _mission_reply(state):
+        mission = state.get("missions", {}).get("active")
+        if not mission:
+            return "Mission: None active."
+        return f"Mission: Travel to {mission['name']} • {mission_distance(state, mission)}"

@@ -59,7 +59,7 @@ addresses were confirmed incompatible with this executable.
 
 The shared 0.75 walking blend cap was verified as native move-state 2 (walking).
 A GTA III turn multiplier of 3 calibrates FirstPersonIII's 0.1-degree native
-mouse increments to about 24 degrees/second. It applies to left/right commands, sidewalk and mission steering,
+mouse increments to about 24 degrees/second. It applies to left/right commands, automatic steering,
 and obstacle recovery through both desktop and private native input. The shared
 turn smoothing and command durations remain in controller units.
 A cold launch reloaded the native autosave at exactly the saved position. OBS's

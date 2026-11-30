@@ -306,7 +306,7 @@ def update_control(parser, args):
         settings["quit"] = True
     elif args.command == "mode":
         if args.value not in MODES:
-            parser.error("Specify free, explore or mission.")
+            parser.error("Specify free or explore.")
         settings["mode"] = args.value
     elif args.command == "camera":
         if args.value not in ("first", "third"):

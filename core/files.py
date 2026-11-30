@@ -195,7 +195,7 @@ class ExplorationStore:
             result = {'recent_ground': [list(row[:3]) for row in trail],
                       'trail_connections': [row[3] for row in trail]}
             for name, key, count in db.execute("SELECT name,key,value FROM counters WHERE scope=? "
-                                             "AND name IN ('coverage','visits','edge_visits')", (self.scope,)):
+                                             "AND name='coverage'", (self.scope,)):
                 result.setdefault(name, []).append(json.loads(key) + [count])
             return result
 
@@ -204,7 +204,7 @@ class ExplorationStore:
         rows, removed = [], []
         for name, keys in batches.items():
             for key in keys:
-                encoded = json.dumps(key[0] + key[1] if name.startswith('edge_') else key, separators=(',', ':'))
+                encoded = json.dumps(key, separators=(',', ':'))
                 value = counters[name][key]
                 if value > 0:
                     rows.append((self.scope, name, encoded, value))

@@ -1,4 +1,4 @@
-"""Mission graph routing and persistent coverage recording."""
+"""Persistent ground coverage recording."""
 
 import logging
 import math
@@ -7,17 +7,17 @@ from collections import Counter, deque
 from pathlib import Path
 
 from core.files import ExplorationStore
-from core.navigation import PedestrianGraph, PedestrianNavigator, RECENT_TRAIL_POINTS, RecentTrail, distance
+from core.navigation import PedestrianGraph, RECENT_TRAIL_POINTS, RecentTrail, distance
 
 logger = logging.getLogger(__name__)
-MEMORY_COUNTERS = ('coverage', 'visits', 'edge_visits')
+MEMORY_COUNTERS = ('coverage',)
 
 
-class ExploreNavigator(PedestrianNavigator):
-    """Supply mission waypoints and record ground coverage; never steer exploration."""
+class ExploreNavigator:
+    """Record ground coverage without steering exploration."""
 
-    def __init__(self, graph=None, memory_path=None, rng=None):
-        super().__init__(graph if graph is not None else PedestrianGraph([]), rng)
+    def __init__(self, graph=None, memory_path=None):
+        self.graph = graph if graph is not None else PedestrianGraph([])
         self.memory_path = Path(memory_path) if memory_path is not None else None
         self.store = ExplorationStore(self.memory_path, RECENT_TRAIL_POINTS) if self.memory_path else None
         for name in MEMORY_COUNTERS:
@@ -56,10 +56,9 @@ class ExploreNavigator(PedestrianNavigator):
         self.save_memory(now)
 
     def report(self):
-        result = super().report()
+        result = {}
         result['exploration'] = dict(
-            visited_cells=len(self.coverage), visited_nodes=sum(bool(n) for n in self.visits.values()),
-            total_nodes=len(self.graph.nodes), blocked_connections=len(self.blocked),
+            visited_cells=len(self.coverage),
             recent_route=list(self.breadcrumbs)[-30:],
             covered_cells=list(reversed(self.coverage))[:300])
         return result
@@ -73,12 +72,6 @@ class ExploreNavigator(PedestrianNavigator):
                 counter = MemoryCounter()
                 for *coordinates, count in data.get(name, []):
                     key = tuple(coordinates)
-                    if name.startswith('edge_'):
-                        key = (key[:2], key[2:])
-                        if any(node not in self.graph.nodes for node in key):
-                            continue
-                    elif name == 'visits' and key not in self.graph.nodes:
-                        continue
                     counter[key] = count
                 counter.pending.clear()
                 setattr(self, name, counter)

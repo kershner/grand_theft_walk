@@ -80,11 +80,7 @@ class Walking:
         if type(amount) is not int or not 1 <= amount <= 100 or not can_control(state):
             return False
         self.set_mode(mode)
-        if mode == "mission":
-            if direction not in ("left", "right", "forward"):
-                return False
-            self.navigator.turn = direction
-        elif direction in ("left", "right"):
+        if direction in ("left", "right"):
             self.manual_turn += (-1 if direction == "left" else 1) * amount * MOUSE_UNITS_PER_STEP * self.turn_multiplier
         elif direction in ("forward", "back"):
             self.manual_direction = direction
@@ -92,10 +88,9 @@ class Walking:
         else:
             return False
         self.wedge_observation = None
-        if mode != 'mission':
-            self.explore_manual_origin = dict(state['position'])
-            self.turn_backoff = None
-            self.jump_action = self.recovery_jump_request = None
+        self.explore_manual_origin = dict(state['position'])
+        self.turn_backoff = None
+        self.jump_action = self.recovery_jump_request = None
         if self.pilot:
             self.pilot.reset_loop_confirmation()
         return True
@@ -118,13 +113,8 @@ class Walking:
         self.smooth_turn.reset()
 
     def set_mode(self, mode):
-        if mode == 'mission' and self.navigator.destination is None:
-            mode = 'explore'
         if mode != self.mode:
             self.stop()
-            self.navigator.reset()
-            if mode != 'mission':
-                self.navigator.set_destination(None)
             self.mode = mode
 
     def backing_up(self, now):
@@ -268,7 +258,6 @@ class Walking:
         facing = state['heading'] if facing is None else facing
         self.finish_jump(state, now)
         self.pilot.remember_wedge(position, facing, now)
-        self.navigator.avoid_target(now)
         self.recoveries = self.pilot.stalls
         self.wedge_observation = None
         # A half-turn takes several seconds with acceleration-limited steering.
@@ -304,7 +293,6 @@ class Walking:
         now = time.monotonic()
         if state.get('ready') and (state.get('health', 0) <= 0 or state.get('player_state', 0) != 0 or state.get('in_vehicle')):
             self.stop()
-            self.navigator.reset()
         if not can_control(state) or (self.mode == 'explore' and state.get('interior', 0)):
             self.pause(now)
             return 'waiting for active outdoor gameplay' if self.mode == 'explore' else 'waiting for active on-foot gameplay'
@@ -342,13 +330,11 @@ class Walking:
             self.turn_backoff = None
             self.wedge_observation = None
             self.jump_action = self.recovery_jump_request = None
-            self.navigator.reset()
             self.navigator.break_connection()
             self.commanded = False
             self.smooth_turn.reset()
         if self.explore_manual_origin is not None:
             self.pilot.relocate(position, facing, 'manual movement completed')
-            self.navigator.reset()
             self.navigator.break_connection()
             self.explore_manual_origin = None
             self.smooth_turn.reset()
@@ -363,20 +349,14 @@ class Walking:
         backoff = self.back_up_and_turn(state, now)
         if backoff is not None:
             return backoff
-        target = None
-        if self.mode == 'mission' and self.pilot.phase == 'walking':
-            target = self.navigator.waypoint(position, facing, state.get('interior', 0), now)
         jumps_here = sum(0 <= now - when < 300 and math.dist(position[:2], origin[:2]) < 12
                          and abs(position[2] - origin[2]) <= 3 for origin, when in self.jump_sites)
         if self.mode == 'free' and self.pilot.phase == 'walking' and not self.pilot.water_turn:
             self.pilot.course = self.pilot.forward_heading = facing
-        previous_changes = self.pilot.route_changes
         previous_stalls = self.pilot.stalls
         course, moving, status = self.pilot.tick(state, now,
             can_jump=self.jump_supported and jumps_here < JUMP_LIMIT_PER_FIVE_MINUTES,
-            target=target, commanded=self.commanded)
-        if self.pilot.route_changes != previous_changes and self.mode == 'mission':
-            self.navigator.avoid_target(now)
+            commanded=self.commanded)
         if self.pilot.request_jump:
             self.jump_sites.append((position, now))
             self.jump_action = JumpAction('back', now, position)
@@ -396,8 +376,6 @@ class Walking:
         moving = moving and not self.aligning
         self.commanded = moving and abs(error) <= .25
         self.keys.set(self.walk_modifier | ({'forward'} if moving else set()))
-        if target is not None and moving and self.pilot.phase == 'walking' and status == 'walking: holding clear course':
-            status = self.navigator.message
         if wedged:
             status = 'terrain recovery: escaping stationary unsupported state'
         return 'aligning with walking course' if self.aligning else status
@@ -489,7 +467,7 @@ class Controller:
         self.report_write_blocked = False
         logger.info(
             "Controller ready. Background operation: %s.\n"
-            "%sF5 free/explore/mission | F6 walk/pause | F7 left | F8 right | F9 stop | F12 exit\n"
+            "%sF5 free/explore | F6 walk/pause | F7 left | F8 right | F9 stop | F12 exit\n"
             "Available features: %s",
             "enabled" if self.input else "disabled",
             "F11 first-person | " if self.capabilities.first_person else "",
@@ -694,12 +672,9 @@ class Controller:
     def automatic_respawn(self, state, now):
         pilot = self.movement.pilot
         autonomous = (self.respawn and self.settings['walking']
-                      and self.settings['mode'] in ('explore', 'mission') and can_control(state)
+                      and self.settings['mode'] == 'explore' and can_control(state)
                       and not state.get('interior') and not self.movement.manual_turn
                       and not self.movement.manual_direction)
-        missions = getattr(self, 'missions', None)
-        autonomous = autonomous and not (self.settings['mode'] == 'mission'
-                                        and missions and missions.holding)
         # Measure displacement independently of standing, alignment and recovery
         # actions. Backing up or jumping in the same small space is not escape.
         stalled = False
@@ -737,7 +712,7 @@ class Controller:
             return False
         state = self.game.snapshot()
         self.startup_ready = self.startup_ready or bool(can_control(state))
-        # Set the mode before consuming the next junction preference.
+        # Set the mode before consuming manual movement.
         self.movement.set_mode(self.settings["mode"])
         self.handle_steering(state)
         self.handle_hotkeys(state)
@@ -758,8 +733,6 @@ class Controller:
                                self.automatic_respawn_reason)
                 self.no_progress = None
             self.movement.stop()
-            if self.movement.navigator:
-                self.movement.navigator.reset()
             if self.jump:
                 self.jump.cancel()
                 self.jump.last_request = self.settings.get("jump", {}).get("id")
@@ -782,26 +755,14 @@ class Controller:
                 self.movement.recovery_jump_request = None
         if self.view:
             self.view.tick(self.settings.get("view"), state, now, saving=saving)
-        holding = self.missions.tick(state, now, can_control(state), saving)
-        if self.movement.navigator:
-            active = self.missions.data["active"]
-            self.movement.navigator.set_destination(
-                tuple(active["node"])
-                if active and self.settings["mode"] == "mission" else None
-            )
+        self.missions.tick(state, now, can_control(state), saving)
         if state.get("ready"):
             self.update_game(state, now, saving)
-            if holding and self.settings["mode"] == "mission":
-                self.movement.stop()
-                status = "staying inside mission area"
-            else:
-                status = self.movement.tick(
-                    state, self.settings["walking"], self.settings["mode"]
-                )
+            status = self.movement.tick(
+                state, self.settings["walking"], self.settings["mode"]
+            )
         else:
             self.movement.stop()
-            if self.settings['mode'] == 'explore' and self.movement.navigator:
-                self.movement.navigator.reset()
             status = state["reason"]
         if self.pace:
             self.pace.tick(

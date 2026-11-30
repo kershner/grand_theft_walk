@@ -1,11 +1,9 @@
-"""Pedestrian path loading, waypoint selection, and steering."""
+"""Pedestrian path loading, movement tracking, and steering."""
 
-import heapq
 import logging
 import math
-import random
 import struct
-from collections import Counter, defaultdict, deque
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -181,9 +179,6 @@ class WalkingSpeed:
         self.origin = None
         self.stalled_for = 0.
         self.motion_at = None
-        self.target = None
-        self.best_remaining = math.inf
-        self.target_idle = 0.
 
     @property
     def threshold(self):
@@ -251,12 +246,8 @@ class WalkingSpeed:
             return True
         return False
 
-    def motion(self, position, now, heading, *, commanded, target=None, wall_following=False):
-        """Classify only time spent walking in the commanded direction.
-
-        Target progress survives pauses and recovery actions; physical-stall
-        samples do not. A changed waypoint is a new target, not a new episode.
-        """
+    def motion(self, position, now, heading, *, commanded, wall_following=False):
+        """Classify only time spent walking in the commanded direction."""
         if not commanded:
             self.pause()
             return None
@@ -269,18 +260,12 @@ class WalkingSpeed:
             self.origin, self.stalled_for = position, 0.
         else:
             self.stalled_for += dt
-        if target is not None:
-            remaining = math.dist(position, target)
-            if target != self.target or remaining < self.best_remaining - .5:
-                self.target, self.best_remaining, self.target_idle = target, remaining, 0.
-            else:
-                self.target_idle += dt
         correction = self.observe(position, now, heading,
             sliding_threshold=.06 if wall_following else math.pi / 12)
         if correction:
             return 'sliding' if self.sliding else 'slow'
-        if self.stalled_for >= 3 or (target is not None and self.target_idle >= 10):
-            self.origin, self.stalled_for, self.target_idle = position, 0., 0.
+        if self.stalled_for >= 3:
+            self.origin, self.stalled_for = position, 0.
             return 'blocked'
         return None
 
@@ -291,16 +276,13 @@ class RecoveryEpisode:
     origin: tuple
     heading: float
     started: float
-    goal: tuple = None
     attempts: int = 0
     side: int = -1
     healthy_since: float = None
 
     def succeeded(self, position, active_time, healthy):
         dx, dy = position[0] - self.origin[0], position[1] - self.origin[1]
-        useful = (-dx * math.sin(self.heading) + dy * math.cos(self.heading) >= 3
-                  if self.goal is None else
-                  math.dist(self.origin, self.goal) - math.dist(position, self.goal) >= 3)
+        useful = -dx * math.sin(self.heading) + dy * math.cos(self.heading) >= 3
         if not healthy or not useful or math.hypot(dx, dy) < 8:
             self.healthy_since = None
         elif self.healthy_since is None:
@@ -401,231 +383,6 @@ class PedestrianGraph:
             key=lambda node: distance(node.position, position),
             default=None,
         )
-
-    def distances_to(self, destination, blocked=(), avoided=()):
-        """Reverse Dijkstra: exact routes on directed pedestrian links."""
-        reverse = defaultdict(list)
-        for key, node in self.nodes.items():
-            for target, _ in node.links:
-                if (
-                    target in self.nodes
-                    and (key, target) not in blocked
-                    and target not in avoided
-                ):
-                    reverse[target].append(
-                        (key, distance(node.position, self.nodes[target].position))
-                    )
-        costs = {destination: 0.0}
-        queue = [(0.0, destination)]
-        while queue:
-            cost, key = heapq.heappop(queue)
-            if cost != costs[key]:
-                continue
-            for previous, length in reverse[key]:
-                candidate = cost + length
-                if candidate < costs.get(previous, math.inf):
-                    costs[previous] = candidate
-                    heapq.heappush(queue, (candidate, previous))
-        return costs
-
-
-class PedestrianNavigator:
-    def __init__(self, graph, rng=None):
-        self.graph = graph
-        self.rng = rng if rng is not None else random.Random()
-        self.visits = Counter()
-        self.edge_visits = Counter()
-        self.blocked = {}
-        self.avoided = {}
-        self.destination = None
-        self.destination_costs = {}
-        self.route_costs = {}
-        self.route_signature = None
-        self.reset()
-
-    def set_destination(self, key):
-        self.destination = key
-
-    def update_route(self):
-        signature = (self.destination, frozenset(self.blocked), frozenset(self.avoided))
-        if signature != self.route_signature:
-            if self.route_signature is None or self.destination != self.route_signature[0]:
-                self.destination_costs = (
-                    self.graph.distances_to(self.destination)
-                    if self.destination in self.graph.nodes
-                    else {}
-                )
-            self.route_costs = (
-                self.graph.distances_to(self.destination, self.blocked, self.avoided)
-                if self.destination in self.graph.nodes and (self.blocked or self.avoided)
-                else self.destination_costs
-            )
-            self.route_signature = signature
-
-    def reset(self):
-        self.target = self.previous = None
-        self.turn = None
-        self.crossing = False
-        self.message = "joining pedestrian path"
-
-    def avoid_target(self, now):
-        if self.target is not None:
-            if self.previous is not None:
-                self.blocked[(self.previous, self.target)] = now + 30
-                self.blocked[(self.target, self.previous)] = now + 30
-            self.avoided[self.target] = now + 15
-        self.target = self.previous = None
-
-    def link_options(self, node):
-        return [
-            (self.graph.nodes[key], crossing)
-            for key, crossing in node.links
-            if key in self.graph.nodes
-            and (node.key, key) not in self.blocked
-            and key not in self.avoided
-        ]
-
-    def waypoint(self, position, heading, interior, now):
-        if interior:
-            self.reset()
-            self.message = "no pedestrian route indoors; switch to free roam"
-            return None
-        self.avoided = {k: t for k, t in self.avoided.items() if t > now}
-        self.blocked = {k: t for k, t in self.blocked.items() if t > now}
-        self.update_route()
-        if self.target is not None:
-            node = self.graph.nodes[self.target]
-            reference = node.position
-            if self.previous is not None:
-                start = self.graph.nodes[self.previous].position
-                reference = closest_point_on_segment(position, start, node.position)
-            offset = distance(position, reference)
-            height_error = abs(position[2] - reference[2])
-            if offset > 45 or height_error > 4:
-                logger.debug(
-                    "Rejoining path: edge %s -> %s, offset %.1f, height error %.1f",
-                    self.previous,
-                    self.target,
-                    offset,
-                    height_error,
-                )
-                self.target = self.previous = None
-        if self.target is None:
-            node = self.graph.nearest(position, self.avoided)
-            if node is None:
-                self.message = "no nearby pedestrian path; switch to free roam"
-                return None
-            self.target = node.key
-            self.message = "joining pedestrian path"
-        node = self.graph.nodes[self.target]
-        # Respawns and free roaming can leave a saved mission on a disconnected
-        # sidewalk network. Keep exploring there instead of waiting forever.
-        mission_unreachable = self.destination is not None and node.key not in self.destination_costs
-        remaining = distance(position, node.position)
-        passed = False
-        if self.previous is not None:
-            start = self.graph.nodes[self.previous].position
-            dx, dy = node.position[0] - start[0], node.position[1] - start[1]
-            length = math.hypot(dx, dy)
-            if length > 0.1:
-                beyond = (
-                    (position[0] - node.position[0]) * dx
-                    + (position[1] - node.position[1]) * dy
-                ) >= 0
-                lateral = (
-                    abs((position[0] - start[0]) * dy - (position[1] - start[1]) * dx)
-                    / length
-                )
-                passed = beyond and lateral <= 3 and remaining <= 6
-        if remaining <= 2 or (self.previous is None and remaining <= 4) or passed:
-            if node.key == self.destination:
-                self.message = "at mission destination"
-                return node.position
-            options = self.link_options(node)
-            forward = [option for option in options if option[0].key != self.previous]
-            if forward and (self.destination is None or mission_unreachable or self.turn):
-                options = forward
-            if not options:
-                self.message = "pedestrian path blocked; waiting to retry"
-                return None
-
-            def delta(option):
-                return angle_delta(
-                    heading_to(node.position, option[0].position), heading
-                )
-
-            if len(options) > 1 and self.turn:
-                if self.turn == "left":
-                    chosen = max(options, key=delta)
-                elif self.turn == "right":
-                    chosen = min(options, key=delta)
-                else:
-                    chosen = min(options, key=lambda option: abs(delta(option)))
-                self.turn = None
-            elif self.destination is not None and not mission_unreachable:
-                reachable = [
-                    option for option in options if option[0].key in self.route_costs
-                ]
-                if not reachable:
-                    self.message = "no pedestrian route to mission; waiting to retry"
-                    return None
-                chosen = min(
-                    reachable,
-                    key=lambda option: (
-                        distance(node.position, option[0].position)
-                        + self.route_costs[option[0].key]
-                    ),
-                )
-            elif self.destination is not None:
-                # Preserve mission mode's fallback on disconnected networks.
-                chosen = min(
-                    options,
-                    key=lambda option: (
-                        abs(delta(option)) + min(self.visits[option[0].key], 8) * 0.8
-                    ),
-                )
-            else:
-                # Always favor less-visited paths, even after hours of walking.
-                # Randomize equally explored branches, with a gentle preference
-                # for continuing ahead and for links we have used less often.
-                fewest_visits = min(self.visits[option[0].key] for option in options)
-                fresh = [
-                    option for option in options
-                    if self.visits[option[0].key] == fewest_visits
-                ]
-                chosen = self.rng.choices(
-                    fresh,
-                    weights=[
-                        1 / ((1 + abs(delta(option)))
-                             * (1 + self.edge_visits[(node.key, option[0].key)]))
-                        for option in fresh
-                    ],
-                    k=1,
-                )[0]
-            self.visits[node.key] += 1
-            self.edge_visits[(node.key, chosen[0].key)] += 1
-            self.previous, self.target = node.key, chosen[0].key
-            self.crossing = chosen[1]
-            node = chosen[0]
-            self.message = (
-                "following pedestrian crossing"
-                if self.crossing
-                else "following pedestrian path"
-            )
-            if mission_unreachable:
-                self.message += "; mission unreachable from this path"
-        return node.position
-
-    def report(self):
-        return {
-            "target": self.target,
-            "previous": self.previous,
-            "crossing": self.crossing,
-            "next_turn": self.turn,
-            "status": self.message,
-            "destination": self.destination,
-        }
-
 
 class WaterMap:
     """Water surface facts, including III's lack of native water-hit flags."""
