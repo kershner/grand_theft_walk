@@ -271,12 +271,6 @@ async function pollNavigation() {
     route.slice(1).forEach((q, i) => line(route[i], q, '#eeeeee'));
     const planned = [[p.x, p.y, p.z], ...((terrain && terrain.route) || [])];
     planned.slice(1).forEach((q, i) => line(planned[i], q, '#7ee787'));
-    (info.failed_edges || []).forEach(([a,b]) => line(a,b,'#f06a6a'));
-    (info.failed_steps || []).forEach(s => line([(s[0]+.5)*12,(s[1]+.5)*12], [(s[3]+.5)*12,(s[4]+.5)*12], '#f06a6a'));
-    if (info.goal_position) {
-      const [x, y] = point(info.goal_position);
-      ctx.fillStyle = '#7ee787'; ctx.fillRect(x - 4, y - 4, 8, 8);
-    }
     ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(canvas.width/2, canvas.height/2, 4, 0, Math.PI*2); ctx.fill();
   } catch (error) { label.textContent = 'Navigation unavailable'; }
   finally { navigationPolling = false; }

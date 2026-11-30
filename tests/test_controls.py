@@ -297,7 +297,86 @@ class RespawnTests(StateTestCase):
 
 
 class ControllerRespawnTests(StateTestCase):
+    def test_stationary_ungrounded_player_respawns_despite_jump_wait(self):
+        controller = Controller.__new__(Controller)
+        controller.session = 'session'
+        controller.respawn = Mock()
+        controller.settings = dict(walking=True, mode='explore')
+        controller.last_loop_respawn = float('-inf')
+        controller.movement = SimpleNamespace(pilot=SimpleNamespace(loop_respawn=False),
+            jump_action=object(), manual_turn=0, manual_direction=None)
+        state = dict(ready=True, foreground=True, health=100, player_state=0,
+                     paused=False, cutscene=False, controls_disabled=False, in_vehicle=False,
+                     standing=False, in_air=False, in_water=False, interior=0,
+                     identity='cj', position=dict(x=10, y=20, z=30), vertical_speed=-.00025)
+        for now in range(120):
+            self.assertIsNone(controller.automatic_respawn(state, now))
+        self.assertEqual(controller.automatic_respawn(state, 120)['session'], 'session')
+        controller.last_loop_respawn = 120
+        self.assertIsNone(controller.automatic_respawn(state, 121))
+
+    def test_ungrounded_stall_requires_continuous_safe_stationary_gameplay(self):
+        controller = Controller.__new__(Controller)
+        controller.session = 'session'
+        controller.respawn = Mock()
+        controller.settings = dict(walking=True, mode='explore')
+        controller.last_loop_respawn = float('-inf')
+        controller.movement = SimpleNamespace(pilot=None, jump_action=None,
+                                              manual_turn=0, manual_direction=None)
+        state = dict(ready=True, foreground=True, health=100, player_state=0,
+                     paused=False, cutscene=False, controls_disabled=False, in_vehicle=False,
+                     standing=False, in_air=False, in_water=False, interior=0,
+                     identity='cj', position=dict(x=0, y=0, z=0), vertical_speed=0)
+        for field, value in (('paused', True), ('standing', True), ('in_air', True),
+                             ('in_water', True), ('vertical_speed', -.1), ('interior', 1),
+                             ('identity', 'other'), ('position', dict(x=2, y=0, z=0))):
+            controller.ungrounded_stall = None
+            for now in range(120):
+                self.assertIsNone(controller.automatic_respawn(state, now))
+            self.assertIsNone(controller.automatic_respawn(dict(state, **{field: value}), 120), field)
+            self.assertIsNone(controller.automatic_respawn(state, 121), field)
+        controller.movement.manual_turn = 1
+        self.assertIsNone(controller.automatic_respawn(state, 122))
+        self.assertIsNone(controller.ungrounded_stall)
+        controller.movement.manual_turn = 0
+        self.assertIsNone(controller.automatic_respawn(state, 123))
+        self.assertIsNone(controller.automatic_respawn(state, 300))  # Observation gap.
+
     def test_suspends_healing_autosave_and_input_until_player_respawns(self):
+        self.check_respawn(automatic=False)
+
+    def test_confirmed_loop_uses_the_same_respawn_flow_once(self):
+        self.check_respawn(automatic=True)
+
+    def test_automatic_respawn_excludes_manual_control_unsafe_states_and_cooldown(self):
+        controller = Controller.__new__(Controller)
+        controller.session = 'session'
+        controller.respawn = Mock()
+        controller.settings = dict(walking=True, mode='explore')
+        controller.last_loop_respawn = float('-inf')
+        controller.movement = SimpleNamespace(pilot=SimpleNamespace(loop_respawn=True),
+            jump_action=None, manual_turn=0, manual_direction=None)
+        state = dict(ready=True, foreground=True, health=100, player_state=0,
+                     paused=False, cutscene=False, controls_disabled=False, in_vehicle=False,
+                     standing=True, in_air=False, interior=0)
+        self.assertEqual(controller.automatic_respawn(state, 100)['session'], 'session')
+        for field, value in (('paused', True), ('cutscene', True), ('in_vehicle', True),
+                             ('in_air', True), ('standing', False), ('interior', 1)):
+            self.assertIsNone(controller.automatic_respawn(dict(state, **{field: value}), 100), field)
+        for field, value in (('manual_turn', 1), ('manual_direction', 'forward'), ('jump_action', object())):
+            setattr(controller.movement, field, value)
+            self.assertIsNone(controller.automatic_respawn(state, 100), field)
+            setattr(controller.movement, field, 0 if field == 'manual_turn' else None)
+        controller.settings['mode'] = 'free'
+        self.assertIsNone(controller.automatic_respawn(state, 100))
+        controller.settings.update(mode='mission', walking=False)
+        self.assertIsNone(controller.automatic_respawn(state, 100))
+        controller.settings['walking'] = True
+        controller.last_loop_respawn = 0
+        self.assertIsNone(controller.automatic_respawn(state, 299))
+        self.assertIsNotNone(controller.automatic_respawn(state, 300))
+
+    def check_respawn(self, automatic):
         with tempfile.TemporaryDirectory() as folder:
             args = SimpleNamespace(state_dir=Path(folder), walk=True, mode='free', resume_settings=True)
             write_state(args.state_dir / 'control', dict(walking=True, protection=False,
@@ -338,8 +417,16 @@ class ControllerRespawnTests(StateTestCase):
                 controller.update_game.assert_called_with(state, 9, True)
                 controller.update_game.reset_mock()
                 autosave.tick.return_value = False
-                req = dict(control_request(), session=controller.session)
-                write_state(controller.control_path, dict(controller.settings, respawn=req))
+                if automatic:
+                    controller.settings['mode'] = 'explore'
+                    controller.movement.pilot.loop_respawn = True
+                    controller.movement.jump_action = None
+                    controller.movement.manual_turn = 0
+                    controller.movement.manual_direction = None
+                    write_state(controller.control_path, controller.settings)
+                else:
+                    req = dict(control_request(), session=controller.session)
+                    write_state(controller.control_path, dict(controller.settings, respawn=req))
                 self.assertTrue(controller.tick(10))
                 self.assertEqual(autosave.tick.call_args.args[2], False)
                 controller.update_game.assert_not_called()

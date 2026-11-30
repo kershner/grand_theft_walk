@@ -10,8 +10,7 @@ from core.files import ExplorationStore
 from core.navigation import PedestrianGraph, PedestrianNavigator, RECENT_TRAIL_POINTS, RecentTrail, distance
 
 logger = logging.getLogger(__name__)
-# Retain existing counters on disk across upgrades; only visits and coverage steer/report now.
-MEMORY_COUNTERS = ('coverage', 'failures', 'ground_visits', 'visits', 'edge_visits', 'edge_failures')
+MEMORY_COUNTERS = ('coverage', 'visits', 'edge_visits')
 
 
 class ExploreNavigator(PedestrianNavigator):
@@ -23,7 +22,6 @@ class ExploreNavigator(PedestrianNavigator):
         self.store = ExplorationStore(self.memory_path, RECENT_TRAIL_POINTS) if self.memory_path else None
         for name in MEMORY_COUNTERS:
             setattr(self, name, MemoryCounter())
-        self.recent_edges = deque(maxlen=64)
         self.recent_ground = RecentTrail()
         self.breadcrumbs = deque(maxlen=100)
         self.last_position = self.last_cell = None
@@ -47,9 +45,6 @@ class ExploreNavigator(PedestrianNavigator):
             self.break_connection()
         cell = self.coverage_cell(position)
         if cell != self.last_cell:
-            if self.last_cell is not None:
-                self.ground_visits[self.last_cell + cell] += 1
-                self.ground_visits[cell + self.last_cell] += 1
             self.coverage[cell] += 1
             self.last_cell = cell
             self.dirty = True
@@ -62,11 +57,11 @@ class ExploreNavigator(PedestrianNavigator):
 
     def report(self):
         result = super().report()
-        result['exploration'] = dict(goal=None, goal_position=None, waypoint=None,
+        result['exploration'] = dict(
             visited_cells=len(self.coverage), visited_nodes=sum(bool(n) for n in self.visits.values()),
             total_nodes=len(self.graph.nodes), blocked_connections=len(self.blocked),
-            off_path=self.target is None, returning=False, recent_route=list(self.breadcrumbs)[-30:],
-            covered_cells=list(reversed(self.coverage))[:300], failed_steps=[], failed_edges=[])
+            recent_route=list(self.breadcrumbs)[-30:],
+            covered_cells=list(reversed(self.coverage))[:300])
         return result
 
     def load_memory(self):
@@ -87,11 +82,6 @@ class ExploreNavigator(PedestrianNavigator):
                     counter[key] = count
                 counter.pending.clear()
                 setattr(self, name, counter)
-            recent = data['recent_edges']
-            self.recent_edges = deque(
-                ((tuple(edge[:2]), tuple(edge[2:])) for edge in recent
-                 if tuple(edge[:2]) in self.graph.nodes and tuple(edge[2:]) in self.graph.nodes),
-                maxlen=64)
             self.recent_ground = RecentTrail(data['recent_ground'], connections=data['trail_connections'])
         except (OSError, ValueError, TypeError, sqlite3.Error) as error:
             logger.warning('Exploration memory unavailable: %s', error)
@@ -104,7 +94,7 @@ class ExploreNavigator(PedestrianNavigator):
             return
         self.saved_at = now
         try:
-            self.store.save(counters, self.recent_edges, self.recent_ground)
+            self.store.save(counters, self.recent_ground)
             self.dirty = False
         except (OSError, sqlite3.Error) as error:
             logger.warning('Could not save exploration memory: %s', error)

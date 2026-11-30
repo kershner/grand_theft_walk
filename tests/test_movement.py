@@ -191,6 +191,151 @@ class ExplorationTests(StateTestCase):
                           standing=True, in_air=False, interior=0, heading=0., camera_heading=0.,
                           position=dict(x=0., y=0., z=0.))
 
+    def test_local_loop_requires_repeated_matching_returns_and_two_minutes(self):
+        pilot = WalkingPilot(self.terrain)
+        for when in range(0, 120, 2):
+            pilot.confirm_loop('water', (0., 0., 0.), (when // 2 % 12) * math.pi / 6, when)
+            self.assertFalse(pilot.loop_respawn)
+        pilot.confirm_loop('water', (0., 0., 0.), 0., 120)
+        self.assertTrue(pilot.loop_respawn)
+
+    def test_confinement_without_repeated_failures_never_requests_respawn(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.course = pilot.forward_heading = 0.
+        for frame in range(601):
+            pilot.replan_if_looping((0., 0., 0.), 0., frame / 2)
+        self.assertFalse(pilot.loop_respawn)
+
+    def test_progress_resets_local_loop_evidence_even_if_he_returns_later(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.course = pilot.forward_heading = 0.
+        for when in range(0, 120, 2):
+            pilot.replan_if_looping((0., 0., 0.), 0., when)
+            pilot.confirm_loop('water', (0., 0., 0.), 0., when)
+        pilot.replan_if_looping((61., 0., 0.), 0., 119)
+        pilot.confirm_loop('water', (0., 0., 0.), 0., 120)
+        self.assertFalse(pilot.loop_respawn)
+        self.assertEqual(len(pilot.loop_failures), 1)
+
+    def test_full_water_recovery_cycle_eventually_confirms_the_stationary_loop(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.water_ahead = Mock(return_value=True)
+        facing = 0.
+        for frame in range(1801):
+            self.state['heading'] = self.state['camera_heading'] = facing
+            course, _, _ = pilot.tick(self.state, frame / 10)
+            facing += max(-.1, min(.1, angle_delta(course, facing)))
+            if pilot.loop_respawn:
+                self.assertGreaterEqual(frame / 10, 120)
+                break
+        self.assertTrue(pilot.loop_respawn)
+
+    def test_similar_failures_without_matching_heading_are_not_a_confirmed_loop(self):
+        pilot = WalkingPilot(self.terrain)
+        for when in range(0, 121, 10):
+            pilot.confirm_loop('recovery', (0., 0., 0.), when / 120 * math.pi, when)
+        self.assertFalse(pilot.loop_respawn)
+
+    def test_shoreline_shuttle_survives_brief_automatic_recovery(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.course = pilot.forward_heading = 0.
+        for frame in range(321):
+            when = frame / 2
+            phase = when % 80
+            x = 0. if phase < 20 else (phase - 20) * 2 if phase < 40 else 40. if phase < 60 else (80 - phase) * 2
+            position = (x, 0., 0.)
+            if when in (35, 75, 115, 155):
+                pilot.pause(when, reset_loop=False)
+                pilot.clear_route_history('jump completed', reset_loop=False)
+            pilot.replan_if_looping(position, 0., when)
+            if when % 2 == 0 and (phase < 20 or 40 <= phase < 60):
+                pilot.confirm_loop('water', position, (phase % 40) * math.pi / 8, when)
+            if when < 120:
+                self.assertFalse(pilot.loop_respawn)
+        self.assertTrue(pilot.loop_respawn)
+
+    def test_airborne_recovery_keeps_evidence_but_a_real_pause_discards_it(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.confirm_loop('water', (0., 0., 0.), 0., 0.)
+        pilot.tick(dict(self.state, standing=False, in_air=True), 1.)
+        self.assertEqual(len(pilot.loop_failures), 1)
+        with patch('core.controller.Keys'):
+            movement = Walking()
+        movement.pilot = pilot
+        movement.pause(2., reset_loop=False)
+        self.assertEqual(len(pilot.loop_failures), 1)
+        movement.pause(3.)
+        self.assertFalse(pilot.loop_failures)
+
+    def test_recorded_shoreline_loop_allows_small_drift_between_failed_turns(self):
+        # Sampled GTA III shoreline trace. These older events stored the target
+        # bearing; headings below undo the normal 30-degree avoidance turn.
+        trace = [
+            (0.0, (-648.4581, -239.8175, 2.8936), -.265311),
+            (2.062, (-648.4581, -239.8175, 2.8936), -.647547),
+            (4.049, (-648.4581, -239.8175, 2.8936), 3.399881),
+            (10.352, (-648.4581, -239.8175, 2.8936), 3.066484),
+            (12.452, (-648.4581, -239.8175, 2.8936), 2.659812),
+            (14.562, (-648.4581, -239.8175, 2.8936), 2.256631),
+            (16.554, (-648.4581, -239.8175, 2.8936), 1.853451),
+            (18.716, (-648.4581, -239.8175, 2.8936), 1.431075),
+            (20.726, (-648.4581, -239.8175, 2.8936), 1.031390),
+            (33.010, (-655.1349, -228.6433, 4.0543), .532221),
+            (39.077, (-655.5890, -222.7972, 2.4967), .033055),
+            (41.111, (-655.5943, -222.6233, 2.4672), -.364889),
+            (43.257, (-655.5943, -222.6233, 2.4672), -.789013),
+            (54.747, (-654.9196, -224.8910, 2.1944), -2.907873),
+            (86.802, (-654.6313, -224.8340, 1.8694), -2.927175),
+            (126.179, (-656.6237, -221.8173, 3.4228), -3.075652),
+        ]
+        pilot = WalkingPilot(self.terrain)
+        for when, position, heading in trace[:-1]:
+            pilot.confirm_loop('water', position, heading, when)
+            self.assertFalse(pilot.loop_respawn)
+        when, position, heading = trace[-1]
+        pilot.confirm_loop('water', position, heading, when)
+        self.assertTrue(pilot.loop_respawn)
+
+    def test_slow_progress_past_water_does_not_count_as_repeated_returns(self):
+        pilot = WalkingPilot(self.terrain)
+        for step in range(20):
+            pilot.confirm_loop('water', (step * 2.5, 0., 0.), 0., step * 10.)
+            self.assertFalse(pilot.loop_respawn)
+
+    def test_route_loop_needs_three_separate_matching_confirmations(self):
+        pilot = WalkingPilot(self.terrain)
+        for when in (0, 60):
+            pilot.confirm_loop('route', (0., 0., 0.), 0., when)
+            self.assertFalse(pilot.loop_respawn)
+        pilot.confirm_loop('route', (0., 0., 0.), 0., 120)
+        self.assertTrue(pilot.loop_respawn)
+        for kind in ('position', 'height', 'heading'):
+            pilot.reset_loop_confirmation()
+            for when in (0, 60, 120):
+                position = (when if kind == 'position' else 0., 0., when if kind == 'height' else 0.)
+                pilot.confirm_loop('route', position, when / 60 if kind == 'heading' else 0., when)
+            self.assertFalse(pilot.loop_respawn, kind)
+
+    def test_pause_manual_steering_and_teleport_discard_loop_confirmation(self):
+        for action in ('pause', 'manual', 'teleport'):
+            pilot = WalkingPilot(self.terrain)
+            for when in range(0, 121, 10):
+                pilot.confirm_loop('water', (0., 0., 0.), 0., when)
+            self.assertTrue(pilot.loop_respawn)
+            if action == 'pause':
+                pilot.pause(121)
+            elif action == 'teleport':
+                pilot.relocate((100., 0., 0.), 0.)
+            else:
+                with patch('core.controller.Keys'):
+                    movement = Walking()
+                movement.pilot = pilot
+                movement.mode = 'explore'
+                self.assertTrue(movement.steer('left', 'explore', self.state))
+            self.assertFalse(pilot.loop_respawn, action)
+            self.assertFalse(pilot.loop_failures, action)
+            self.assertFalse(pilot.loop_routes, action)
+
     def test_new_course_favors_facing_even_when_the_old_course_points_behind(self):
         for facing in (0., math.pi / 2, math.pi):
             pilot = WalkingPilot(self.terrain)

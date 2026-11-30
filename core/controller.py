@@ -89,6 +89,8 @@ class Walking:
         if mode != 'mission':
             self.explore_manual_origin = dict(state['position'])
             self.jump_action = self.recovery_jump_request = None
+        if self.pilot:
+            self.pilot.reset_loop_confirmation()
         return True
 
     def stop(self):
@@ -120,7 +122,7 @@ class Walking:
         return ((self.manual_direction == 'back' and now < self.manual_until)
                 or (self.jump_action is not None and self.jump_action.phase == 'back'))
 
-    def pause(self, now):
+    def pause(self, now, *, reset_loop=True):
         """Pause clocks without resetting the journey or recovery budget."""
         self.keys.release()
         self.commanded = False
@@ -129,9 +131,12 @@ class Walking:
             self.paused_at = now
             self.navigator.break_connection()
             if self.pilot:
-                self.pilot.clear_route_history('walking paused')
+                if reset_loop:
+                    self.pilot.clear_route_history('walking paused')
+                else:
+                    self.pilot.clear_route_history('temporary recovery', reset_loop=False)
         if self.pilot:
-            self.pilot.pause(now)
+            self.pilot.pause(now, reset_loop=reset_loop)
             self.pilot.restore_probe = self.pilot.water_probe = None
 
     def resume(self, now):
@@ -159,8 +164,8 @@ class Walking:
         """Landing breaks ground connections, but preserves the recovery episode."""
         self.jump_action = self.recovery_jump_request = None
         self.navigator.break_connection()
-        self.pilot.pause(now)
-        self.pilot.clear_route_history('jump completed')
+        self.pilot.pause(now, reset_loop=False)
+        self.pilot.clear_route_history('jump completed', reset_loop=False)
         self.pilot.last_position = tuple(state['position'][a] for a in ('x', 'y', 'z'))
         self.pilot.restore_probe = self.pilot.water_probe = None
         self.commanded = False
@@ -179,7 +184,7 @@ class Walking:
             action.started, action.origin = now, position
         age = now - action.started
         grounded = state.get('standing', True) and not airborne and state['ped_state'] in (0, 1)
-        self.pilot.pause(now)
+        self.pilot.pause(now, reset_loop=False)
         self.commanded = False
         if action.phase == 'failed':
             self.finish_jump(state, now)
@@ -260,7 +265,7 @@ class Walking:
             return f'stepping {direction}' if direction else 'turning'
         if (state.get('ped_state', 0) not in (0, 1) and not state.get('in_air')
                 and not state.get('in_water') and self.jump_action is None):
-            self.pause(now)
+            self.pause(now, reset_loop=False)
             return 'waiting for active on-foot gameplay'
         if self.terrain is None:
             self.keys.release()
@@ -333,6 +338,8 @@ class Controller:
         self.startup_ready = False
         self.protection = backend.RuntimeChanges(mem) if self.capabilities.protection else None
         self.respawn = Respawn(self.game, self.protection, self.session) if self.capabilities.respawn else None
+        self.last_loop_respawn = float('-inf')
+        self.ungrounded_stall = None
         self.world = backend.RuntimeChanges(mem) if self.capabilities.unlock_map else None
         self.display = backend.RuntimeChanges(mem) if self.capabilities.hide_hud else None
         self.peaceful = backend.RuntimeChanges(mem) if self.capabilities.peaceful else None
@@ -606,6 +613,35 @@ class Controller:
             self.input.publish()
         return result
 
+    def automatic_respawn(self, state, now):
+        pilot = self.movement.pilot
+        autonomous = (self.respawn and self.settings['walking']
+                      and self.settings['mode'] in ('explore', 'mission') and can_control(state)
+                      and not state.get('interior') and not self.movement.manual_turn
+                      and not self.movement.manual_direction)
+        # A wedged ped can remain "not standing" forever, bypassing the walking
+        # pilot. Measure actual displacement independently of its jump phases.
+        stalled = False
+        position = state.get('position')
+        if (autonomous and position and not state.get('standing') and not state.get('in_air')
+                and not state.get('in_water') and state.get('ped_state', 0) in (0, 1)
+                and abs(state.get('vertical_speed', 0)) < .03):
+            point = tuple(position[a] for a in ('x', 'y', 'z'))
+            previous = getattr(self, 'ungrounded_stall', None)
+            identity = state.get('identity')
+            if (previous is None or previous[3] != identity or not 0 <= now - previous[1] <= 2
+                    or math.dist(point, previous[2]) > 1):
+                previous = (now, now, point, identity)
+            self.ungrounded_stall = (previous[0], now, previous[2], identity)
+            stalled = now - previous[0] >= 120
+        else:
+            self.ungrounded_stall = None
+        loop = (pilot and pilot.loop_respawn and state.get('standing') and not state.get('in_air')
+                and self.movement.jump_action is None)
+        if autonomous and (stalled or loop) and now - self.last_loop_respawn >= 300:
+            return dict(control_request(), session=self.session)
+        return None
+
     def _tick(self, now):
         read_controls(self.control_path, self.settings)
         self.limit_settings()
@@ -620,10 +656,20 @@ class Controller:
         if self.settings["quit"]:
             return False
         respawn_request = self.settings.get("respawn")
+        automatic = None
+        if self.respawn and not self.respawn.requested(respawn_request):
+            automatic = self.automatic_respawn(state, now)
+            respawn_request = automatic or respawn_request
         respawn_pending = self.respawn and (self.respawn.active or self.respawn.requested(respawn_request))
         saving = self.autosave.tick(state, now, self.settings["autosave"] and not respawn_pending) if self.autosave else False
         self.radio.tick(self.settings.get('radio'), state, suspended=bool(respawn_pending))
         if self.respawn and self.respawn.tick(respawn_request, state, now, saving=saving):
+            if automatic:
+                self.last_loop_respawn = now
+                logger.warning('Automatic random-hospital respawn: %s',
+                               'stationary ungrounded player for 120s' if self.ungrounded_stall
+                               else 'strongly confirmed navigation loop')
+                self.ungrounded_stall = None
             self.movement.stop()
             if self.movement.navigator:
                 self.movement.navigator.reset()

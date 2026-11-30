@@ -276,6 +276,9 @@ class WalkingPilot:
         self.distance_since_recovery = 0.
         self.attempts = self.turns = self.stalls = 0
         self.request_jump = False
+        self.loop_routes = deque(maxlen=3)
+        self.loop_failures = deque(maxlen=192)
+        self.loop_respawn = False
         self.blocked_forward_position = None
         self.restore_probe = self.water_probe = None
         self.episode = None
@@ -310,19 +313,23 @@ class WalkingPilot:
             except (OSError, ValueError, sqlite3.Error) as error:
                 logger.warning('Could not save navigation reset: %s', error)
 
-    def pause(self, now, *, water=False):
+    def pause(self, now, *, water=False, reset_loop=True):
         if not water:
+            if reset_loop:
+                self.reset_loop_confirmation()
             self.journey_observed_at = None
             self.journey_boundary = True
         if self.episode:
             self.episode.healthy_since = None
         self.walking_speed.pause()
 
-    def clear_route_history(self, reason='discontinuous movement'):
+    def clear_route_history(self, reason='discontinuous movement', *, reset_loop=True):
         # Break the walking connection, retaining earlier lives for comparison.
         self.route_boundary = True
         self.repeat_match = None
         self.repeated_distance = 0.
+        if reset_loop:
+            self.reset_loop_confirmation()
         if self.history and self.history_session:
             self.history.new_segment(reason)
 
@@ -458,6 +465,39 @@ class WalkingPilot:
         self.history.sample(row, heading=getattr(self, 'observed_facing', None), course=self.course,
                             forward_heading=self.forward_heading, flags=getattr(self, 'motion_flags', 0))
 
+    def reset_loop_confirmation(self):
+        self.loop_routes.clear()
+        self.loop_failures.clear()
+        self.loop_respawn = False
+
+    def confirm_loop(self, kind, position, facing, now):
+        """Require repeated returns after recovery, never confinement alone."""
+        events = self.loop_routes if kind == 'route' else self.loop_failures
+        lifetime = 600 if kind == 'route' else 300
+        while events and not 0 <= now - events[0][0] <= lifetime:
+            events.popleft()
+        if events and (math.dist(position[:2], events[0][1][:2]) > (8 if kind == 'route' else 60)
+                       or abs(position[2] - events[0][1][2]) > 2.5):
+            events.clear()
+        if events and now - events[-1][0] < (60 if kind == 'route' else 2):
+            return
+        events.append((now, position, facing))
+        if len(events) < (3 if kind == 'route' else 12) or now - events[0][0] < 120:
+            return
+        returns = []
+        for when, point, heading in events:
+            if (math.dist(point[:2], position[:2]) <= (3 if kind == 'route' else 4)
+                    and abs(angle_delta(heading, facing)) <= .25
+                    and (not returns or when - returns[-1] >= (60 if kind == 'route' else 20))):
+                returns.append(when)
+        if len(returns) >= 3 and not self.loop_respawn:
+            self.loop_respawn = True
+            logger.warning('Strongly confirmed %s loop after %.0fs and %d recovery events',
+                           kind, now - events[0][0], len(events))
+            if self.history and self.history_session:
+                self.history.event('loop_confirmed', dict(kind=kind, position=position,
+                    seconds=now - events[0][0], events=len(events), returns=len(returns)))
+
     def replan_if_looping(self, position, facing, now, *, blocked=False):
         """Detect revisited ground and confinement using active walking time."""
         elapsed = 0 if self.journey_observed_at is None else now - self.journey_observed_at
@@ -471,6 +511,11 @@ class WalkingPilot:
             previous = None
         else:
             self.journey_time += elapsed
+        if self.loop_failures:
+            _, origin, _ = self.loop_failures[0]
+            if math.dist(position[:2], origin[:2]) > 60:
+                self.loop_failures.clear()
+                self.loop_respawn = False
         if not blocked and previous and self.journey_time - previous[0] < .5:
             return False
         self.journey_distance += step if previous else 0.
@@ -484,6 +529,8 @@ class WalkingPilot:
                             for _, point, _ in recent))
         if not blocked and not loop and not confined:
             return False
+        if loop and not blocked:
+            self.confirm_loop('route', position, facing, now)
         self.abandoned_courses.append((position, self.forward_heading, self.journey_time))
         if blocked:
             self.abandoned_courses.append((position, facing, self.journey_time))
@@ -609,6 +656,7 @@ class WalkingPilot:
 
     def avoid_water(self, position, facing, now):
         """Escape repeated shoreline turns instead of restoring the wet course."""
+        self.confirm_loop('water', position, facing, now)
         self.water_encounters = deque(
             ((p, h, t) for p, h, t in self.water_encounters if 0 <= now - t < 90
              and math.dist(p[:2], position[:2]) < 25 and abs(p[2] - position[2]) < 3), maxlen=12)
@@ -641,7 +689,7 @@ class WalkingPilot:
         self.turns += 1
         self.last_water_turn = now
         if self.history and self.history_session:
-            self.history.event('water_avoidance', dict(position=position, course=self.course))
+            self.history.event('water_avoidance', dict(position=position, facing=facing, course=self.course))
         self.pause(now, water=True)
 
     def can_resume_forward(self, position, now):
@@ -688,6 +736,8 @@ class WalkingPilot:
 
     def recover(self, position, facing, now, event, can_jump, target):
         """Detour, try one jump, then abandon; actions share one episode."""
+        if event in ('blocked', 'sliding'):
+            self.confirm_loop('recovery', position, facing, now)
         if self.episode is None:
             self.episode = RecoveryEpisode(position, self.forward_heading, self.journey_time, target)
             if event == 'sliding' and self.walking_speed.travel_heading is not None:
@@ -755,7 +805,7 @@ class WalkingPilot:
         self.request_jump = False
         self.terrain.sensor.pump(now)
         if state.get('in_air') or not state.get('standing', True):
-            self.pause(now)
+            self.pause(now, reset_loop=False)
             return self.course, True, 'continuing through jump or fall'
         replanned = self.replan_if_looping(position, facing, now)
         aligned = abs(angle_delta(self.course, facing)) <= .25
@@ -826,6 +876,11 @@ class WalkingPilot:
                 'repeated_route_distance': self.repeated_distance,
                 'route_history_points': len(self.route_history),
                 'water_turn': self.water_turn,
+                'loop_respawn': self.loop_respawn,
+                'loop_failure_events': len(self.loop_failures),
+                'loop_evidence_seconds': (self.loop_failures[-1][0] - self.loop_failures[0][0]
+                                          if self.loop_failures else 0.),
+                'loop_route_confirmations': len(self.loop_routes),
                 'walking_speed': self.walking_speed.speed, 'normal_speed': self.walking_speed.expected,
                 'slow_turns': self.slow_turns,
                 'sliding_turns': self.sliding_turns,
