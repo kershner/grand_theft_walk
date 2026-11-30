@@ -293,7 +293,7 @@ class ScheduledBroadcastTests(StateTestCase):
         schedule = self.Schedule({'SCHEDULE': {'poster_minutes': 3}}, now=self.now, path=self.path)
         schedule.starting(self.now)
         self.assertEqual(poster_message('starting', schedule.data['next_start_at'], self.now),
-                         "Walkin' starting soon: 3m00s")
+                         "Walkin' starting soon: 3m")
         schedule.start(self.now + 180)
         schedule.ending(self.now + 7380)
         self.assertEqual(schedule.data['deadline'], self.now + 7560)
@@ -409,6 +409,36 @@ class ScheduledBroadcastTests(StateTestCase):
 
 
 class PosterTitleTests(StateTestCase):
+    def test_compact_duration_boundaries(self):
+        from core.formatting import duration_text
+        for seconds, expected in ((-1, '0s'), (0, '0s'), (0.1, '1s'), (19, '19s'),
+                                  (60, '1m'), (65, '1m5s'), (3600, '1h'), (3665, '1h1m5s')):
+            with self.subTest(seconds=seconds):
+                self.assertEqual(duration_text(seconds), expected)
+
+    def test_obs_closing_lines_and_stale_countdown_clearing(self):
+        obs = OBS({})
+        obs.client = Mock()
+        with patch('streaming.launch.time.time', return_value=1000):
+            obs.update_poster_text('vice_city', 'ending', deadline=1019, next_game='gta_iii')
+            updates = obs.client.set_input_settings.call_args_list
+            self.assertEqual(updates[0].args, ('GTW Status - vice_city', {'text': 'Back in a while with GTA III!'}, True))
+            self.assertEqual(updates[1].args, ('GTW Countdown - vice_city', {'text': 'Stream ends in 19s'}, True))
+            obs.update_poster_text('vice_city', 'starting', 1065)
+            self.assertEqual(obs.client.set_input_settings.call_args_list[-2].args[1],
+                             {'text': "Walkin' starting soon: 1m5s"})
+            self.assertEqual(obs.client.set_input_settings.call_args.args[1], {'text': ''})
+
+    def test_recovered_broadcast_updates_layout_only_when_poster_is_needed(self):
+        obs = OBS({})
+        obs.client = Mock()
+        obs.poster_layout_pending = True
+        obs.show_game('vice_city')
+        with patch('streaming.launch.configure_backgrounds') as backgrounds:
+            obs.update_poster_text('vice_city', 'waiting')
+            obs.update_poster_text('vice_city', 'waiting')
+        backgrounds.assert_called_once_with(obs.client, obs.settings)
+
     def setUp(self):
         from chat.twitch import StreamMetadata
         self.metadata = StreamMetadata({}, Mock(), 'san_andreas')
@@ -431,10 +461,10 @@ class PosterTitleTests(StateTestCase):
                 schedule = dict(phase='ending', next_start_at=8200, deadline=1180, next_game=game, final_stream=final)
                 with patch('chat.twitch.time.time', return_value=1000):
                     self.metadata.update({}, now=1000, schedule=schedule)
-                expected = f'{prefix} with {title}! Stream ends in 3m00s'
+                expected = f'{prefix} with {title}! Stream ends in 3m'
                 self.assertEqual(self.metadata.request.call_args.kwargs['json']['title'], expected)
                 self.assertEqual(poster_message('ending', now=1000, deadline=1180, next_game=game, final_stream=final), expected)
-        self.assertTrue(poster_message('ending', now=1200, deadline=1180, next_game='vice_city').endswith('0m00s'))
+        self.assertTrue(poster_message('ending', now=1200, deadline=1180, next_game='vice_city').endswith('0s'))
 
     def test_chat_warning_and_closing_countdown_use_next_game(self):
         from chat.bot import ChatBot
@@ -445,7 +475,7 @@ class PosterTitleTests(StateTestCase):
                 self.assertEqual(bot._schedule_warning(), [f'The stream is ending in 10 minutes!  {prefix} with Vice City!'])
                 self.assertEqual(bot._schedule_warning(), [])
                 schedule.update(phase='ending', deadline=1180)
-                self.assertEqual(bot._schedule_warning(), [f'{prefix} with Vice City! Stream ends in 3m00s'])
+                self.assertEqual(bot._schedule_warning(), [f'{prefix} with Vice City! Stream ends in 3m'])
                 self.assertEqual(bot._schedule_warning(), [])
 
     def test_waiting_title_matches_poster_when_capture_is_missing(self):

@@ -12,6 +12,7 @@ from pathlib import Path
 import obsws_python
 
 from core.config import load_parameters
+from core.formatting import duration_text
 from games import ACTIVE_GAMES, ROOT
 
 
@@ -79,7 +80,8 @@ def break_message(next_game, final_stream=False):
     return f"Back {'tomorrow' if final_stream else 'in a while'} with {title}!"
 
 
-def poster_message(phase, next_start_at=None, now=None, *, deadline=None, final_stream=False, next_game=None):
+def poster_message(phase, next_start_at=None, now=None, *, deadline=None, final_stream=False, next_game=None,
+                   multiline=False):
     now = time.time() if now is None else now
     if phase == 'waiting':
         return "Walkin' starting soon..."
@@ -89,13 +91,12 @@ def poster_message(phase, next_start_at=None, now=None, *, deadline=None, final_
         remaining = max(0, math.ceil(next_start_at - now))
         if remaining == 0:
             return "Walkin' starting soon..."
-        minutes, seconds = divmod(remaining, 60)
-        return f"Walkin' starting soon: {minutes}m{seconds:02d}s"
+        return f"Walkin' starting soon: {duration_text(remaining)}"
     if phase == 'ending':
         message = break_message(next_game, final_stream)
         if deadline is not None:
-            minutes, seconds = divmod(max(0, math.ceil(deadline - now)), 60)
-            return f'{message} Stream ends in {minutes}m{seconds:02d}s'
+            separator = '\n' if multiline else ' '
+            return f'{message}{separator}Stream ends in {duration_text(deadline - now)}'
         return message
     return ''
 
@@ -109,9 +110,10 @@ def configure_posters(client, plan, *, check=False):
     if not text_kinds:
         raise ValueError('OBS Text (GDI+) source is required for the poster messages.')
     for row in plan:
-        name = f"GTW Status - {row['game']}"
-        if name in scenes or (name in inputs and not inputs[name]['inputKind'].startswith('text_gdiplus')):
-            raise ValueError(f'OBS source name {name!r} is already in use.')
+        for label in ('Status', 'Countdown'):
+            name = f"GTW {label} - {row['game']}"
+            if name in scenes or (name in inputs and not inputs[name]['inputKind'].startswith('text_gdiplus')):
+                raise ValueError(f'OBS source name {name!r} is already in use.')
         if poster_scene(row['game']) in inputs or poster_scene(row['game']) in {r['scene'] for r in plan}:
             raise ValueError('A managed poster scene name is already in use by a game source.')
     if check:
@@ -135,34 +137,38 @@ def configure_posters(client, plan, *, check=False):
         client.set_scene_item_locked(scene, item_id, True)
         client.set_scene_item_enabled(scene, item_id, True)
         width, height = row['canvas']
-        # Text size and inset scale with the OBS base canvas; anchor its bottom right.
-        settings = {'text': '', 'read_from_file': False, 'color': 0xFFFFFF, 'opacity': 100,
-                    'bk_opacity': 0, 'outline': True, 'outline_color': 0,
-                    'outline_size': max(2, round(height / 240)), 'outline_opacity': 100,
-                    'font': {'face': 'Arial', 'size': round(height / 12), 'flags': 1},
-                    'align': 'right', 'valign': 'bottom', 'extents': False, 'vertical': False}
-        statuses = [item for item in items if item['sourceName'] == name]
-        if name not in inputs:
-            text_id = client.create_input(scene, name, text_kinds[-1], settings, True).scene_item_id
-        else:
-            text_id = (statuses[0]['sceneItemId'] if statuses else
-                       client.create_scene_item(scene, name, True).scene_item_id)
-            client.set_input_settings(name, settings, True)
-        client.set_scene_item_transform(scene, text_id, {
-            'positionX': width - width / 60, 'positionY': height - height / 45,
-            'alignment': 10, 'rotation': 0.0, 'scaleX': 1.0, 'scaleY': 1.0,
-            'boundsType': 'OBS_BOUNDS_NONE',
-            'cropLeft': 0, 'cropRight': 0, 'cropTop': 0, 'cropBottom': 0})
-        client.set_scene_item_index(scene, text_id, len(client.get_scene_item_list(scene).scene_items) - 1)
-        client.set_scene_item_locked(scene, text_id, True)
-        client.set_scene_item_enabled(scene, text_id, True)
-        configure_status_shadow(client, row['game'], scene, text_id, width, height)
+        # Separate sources allow a smaller countdown beneath the centered message.
+        for countdown in (False, True):
+            name = f"GTW {'Countdown' if countdown else 'Status'} - {row['game']}"
+            position_y = height - height / (18 if countdown else 8)
+            settings = {'text': '', 'read_from_file': False, 'color': 0xFFFFFF, 'opacity': 100,
+                        'bk_opacity': 0, 'outline': True, 'outline_color': 0,
+                        'outline_size': max(2, round(height / 240)), 'outline_opacity': 100,
+                        'font': {'face': 'Arial', 'size': round(height / (18 if countdown else 12)), 'flags': 1},
+                        'align': 'center', 'valign': 'bottom', 'extents': False, 'vertical': False}
+            statuses = [item for item in items if item['sourceName'] == name]
+            if name not in inputs:
+                text_id = client.create_input(scene, name, text_kinds[-1], settings, True).scene_item_id
+            else:
+                text_id = (statuses[0]['sceneItemId'] if statuses else
+                           client.create_scene_item(scene, name, True).scene_item_id)
+                client.set_input_settings(name, settings, True)
+            client.set_scene_item_transform(scene, text_id, {
+                'positionX': width / 2, 'positionY': position_y,
+                'alignment': 8, 'rotation': 0.0, 'scaleX': 1.0, 'scaleY': 1.0,
+                'boundsType': 'OBS_BOUNDS_NONE',
+                'cropLeft': 0, 'cropRight': 0, 'cropTop': 0, 'cropBottom': 0})
+            client.set_scene_item_index(scene, text_id, len(client.get_scene_item_list(scene).scene_items) - 1)
+            client.set_scene_item_locked(scene, text_id, True)
+            client.set_scene_item_enabled(scene, text_id, True)
+            configure_status_shadow(client, row['game'], scene, text_id, width, height, countdown=countdown)
 
 
-def configure_status_shadow(client, game, scene, text_id, width, height):
+def configure_status_shadow(client, game, scene, text_id, width, height, *, countdown=False):
     """Reuse the live text input in a darkened scene so its shadow never goes stale."""
-    shadow = f'GTW Status Shadow - {game}'
-    text = f'GTW Status - {game}'
+    label = 'Countdown' if countdown else 'Status'
+    shadow = f'GTW {label} Shadow - {game}'
+    text = f'GTW {label} - {game}'
     scenes = {row['sceneName'] for row in client.get_scene_list().scenes}
     if shadow not in scenes:
         client.create_scene(shadow)
@@ -172,8 +178,8 @@ def configure_status_shadow(client, game, scene, text_id, width, height):
                       client.create_scene_item(shadow, text, True).scene_item_id)
     offset = max(3, round(height / 180))
     client.set_scene_item_transform(shadow, shadow_text_id, {
-        'positionX': width - width / 60 + offset, 'positionY': height - height / 45 + offset,
-        'alignment': 10, 'boundsType': 'OBS_BOUNDS_NONE', 'scaleX': 1.0, 'scaleY': 1.0,
+        'positionX': width / 2 + offset, 'positionY': height - height / (18 if countdown else 8) + offset,
+        'alignment': 8, 'boundsType': 'OBS_BOUNDS_NONE', 'scaleX': 1.0, 'scaleY': 1.0,
         'rotation': 0.0, 'cropLeft': 0, 'cropRight': 0, 'cropTop': 0, 'cropBottom': 0})
     client.set_scene_item_enabled(shadow, shadow_text_id, True)
     client.set_scene_item_locked(shadow, shadow_text_id, True)

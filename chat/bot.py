@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from core.files import read_state
+from core.formatting import duration_text
 from core.missions import CommandVoting
 from core.radio import RANDOM_INTERVAL_SECONDS
 from core.runtime import (
@@ -98,8 +99,7 @@ def schedule_countdown(schedule):
         deadline = schedule.get('deadline') if phase in ('live', 'ending') else schedule.get('next_start_at')
         if type(deadline) not in (int, float) or not math.isfinite(deadline):
             return ''
-        hours, minutes = divmod(max(0, math.ceil((deadline - time.time()) / 60)), 60)
-        duration = (f'{hours}h' if hours else '') + (f'{minutes}m' if minutes or not hours else '')
+        duration = duration_text(max(0, math.ceil((deadline - time.time()) / 60)) * 60)
         label = {'live': 'Next stream break in', 'starting': 'Walking starts in',
                  'ending': 'Stream ends in'}.get(phase, 'Next session in')
         if phase == 'preparing':

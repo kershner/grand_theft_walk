@@ -516,6 +516,7 @@ class OBS:
         self.client = None
         self.started_stream = False
         self.poster_text = {}
+        self.poster_layout_pending = False
 
     def prepare(self, game):
         settings = self.settings
@@ -552,6 +553,7 @@ class OBS:
                 if not settings.get('recover_owned'):
                     raise RuntimeError('OBS is already broadcasting. Start scheduling after the existing broadcast ends.')
                 self.started_stream = True
+                self.poster_layout_pending = True
                 # An owned live broadcast already has the right scene and text.
                 # Refreshing its sources here would clear an on-air countdown.
                 return
@@ -578,9 +580,14 @@ class OBS:
         self.client.set_current_program_scene(poster_scene(game))
 
     def update_poster_text(self, game, phase, next_start_at=None, **message_options):
-        text = poster_message(phase, next_start_at, time.time(), **message_options)
+        if self.poster_layout_pending:
+            configure_backgrounds(self.client, self.settings)
+            self.poster_layout_pending = False
+        text = poster_message(phase, next_start_at, time.time(), multiline=True, **message_options)
         if self.poster_text.get(game) != text:
-            self.client.set_input_settings(f'GTW Status - {game}', {'text': text}, True)
+            message, _, countdown = text.partition('\n')
+            self.client.set_input_settings(f'GTW Status - {game}', {'text': message}, True)
+            self.client.set_input_settings(f'GTW Countdown - {game}', {'text': countdown}, True)
             self.poster_text[game] = text
 
     def show_game(self, game):
@@ -588,6 +595,8 @@ class OBS:
         if scene:
             self.client.set_current_program_scene(scene)
         self.client.set_input_settings(f'GTW Status - {game}', {'text': ''}, True)
+        if not self.poster_layout_pending:
+            self.client.set_input_settings(f'GTW Countdown - {game}', {'text': ''}, True)
         self.poster_text.pop(game, None)
 
     def capture_ready(self, game):
