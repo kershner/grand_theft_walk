@@ -22,7 +22,12 @@ def poster_scene(game):
     return f"GTW Poster - {game}"
 
 
-def poster_message(phase, next_start_at=None, now=None):
+def break_message(next_game, final_stream=False):
+    title = {'san_andreas': 'San Andreas', 'vice_city': 'Vice City', 'gta_iii': 'GTA III'}[next_game]
+    return f"Back {'tomorrow' if final_stream else 'in a while'} with {title}!"
+
+
+def poster_message(phase, next_start_at=None, now=None, *, deadline=None, final_stream=False, next_game=None):
     now = time.time() if now is None else now
     if phase == 'waiting':
         return "Walkin' starting soon..."
@@ -35,7 +40,11 @@ def poster_message(phase, next_start_at=None, now=None):
         minutes, seconds = divmod(remaining, 60)
         return f"Walkin' starting soon: {minutes}m{seconds:02d}s"
     if phase == 'ending':
-        return "Taking a break! Back in a while..."
+        message = break_message(next_game, final_stream)
+        if deadline is not None:
+            minutes, seconds = divmod(max(0, math.ceil(deadline - now)), 60)
+            return f'{message} Stream ends in {minutes}m{seconds:02d}s'
+        return message
     return ''
 
 

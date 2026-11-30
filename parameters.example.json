@@ -1,6 +1,8 @@
 {
   "MODE": "dev",
   "SCHEDULE": {
+    "start_time": "09:00",
+    "cutoff_time": "00:00",
     "poster_minutes": 5,
     "twitch_calendar": false
   },

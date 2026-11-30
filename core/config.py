@@ -4,6 +4,7 @@ import json
 import math
 import time
 import uuid
+from datetime import datetime, time as clock_time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -43,6 +44,7 @@ def load_parameters(path=ROOT / "parameters.json", reimport=False):
     if not isinstance(params.get('SCHEDULE', {}).get('twitch_calendar', False), bool):
         raise ValueError('SCHEDULE.twitch_calendar must be true or false.')
     BroadcastSchedule.poster_duration(params)
+    BroadcastSchedule.daily_times(params)
     StateStore().write(config_key, params)
     return params
 
@@ -81,6 +83,7 @@ class BroadcastSchedule:
         self.path = Path(path) if path else ROOT / 'runtime' / f'schedule-{mode}'
         self.games = params.get('ROTATION', {}).get('games', list(ACTIVE_GAMES))
         self.poster_seconds = self.poster_duration(params)
+        self.open_time, self.cutoff_time = self.daily_times(params)
         select_game(params)
         now = time.time() if now is None else now
         try:
@@ -95,10 +98,6 @@ class BroadcastSchedule:
                          'deadline': now, 'slot_id': uuid.uuid4().hex}
         if game is not None and game != self.data['game']:
             self.data.update(game=game, slot_id=uuid.uuid4().hex)
-        # Upgrade schedules created with the former 9 AM-to-midnight window.
-        # Keep elapsed gameplay and normal breaks, discard overnight deferrals.
-        if self.data['phase'] == 'overnight':
-            self.data['phase'] = 'break'
         if self.data['phase'] == 'live':
             self.data['next_start_at'] = self.data['deadline'] + self.BREAK_SECONDS
         elif self.data['phase'] == 'ending':
@@ -106,6 +105,9 @@ class BroadcastSchedule:
                 'session_ended_at', self.data['deadline'] - self.poster_seconds) + self.BREAK_SECONDS
         # No partially completed broadcasts survive an app restart.
         if resume_live and self.data['phase'] in ('live', 'starting', 'ending'):
+            self.data.setdefault('broadcast_started_at', self.data.get('started_at', now))
+            if self.data['phase'] != 'starting':
+                self.set_next_start(self.data['next_start_at'])
             self.save()
         elif self.data['phase'] in ('live', 'preparing', 'starting', 'ending'):
             self.interrupt(now, 'Retrying the interrupted broadcast in full', wait=False)
@@ -121,6 +123,38 @@ class BroadcastSchedule:
             raise ValueError('SCHEDULE.poster_minutes must be greater than 0 and at most 60.')
         return minutes * 60
 
+    @staticmethod
+    def daily_times(params):
+        try:
+            settings = params.get('SCHEDULE', {})
+            opening, cutoff = (clock_time.fromisoformat(settings.get(key, default))
+                               for key, default in (('start_time', '09:00'), ('cutoff_time', '00:00')))
+            if opening == cutoff or opening.tzinfo or cutoff.tzinfo:
+                raise ValueError
+            return opening, cutoff
+        except (ValueError, TypeError):
+            raise ValueError('SCHEDULE.start_time and cutoff_time must be different local times (HH:MM).') from None
+
+    def window(self, now):
+        local = datetime.fromtimestamp(now, self.ZONE)
+        day = local.date() - timedelta(days=local.time() < self.open_time)
+        opening = datetime.combine(day, self.open_time, self.ZONE)
+        cutoff = datetime.combine(day + timedelta(days=self.cutoff_time <= self.open_time),
+                                  self.cutoff_time, self.ZONE)
+        return opening, cutoff
+
+    def allowed_start(self, now):
+        opening, cutoff = self.window(now)
+        return now if now < cutoff.timestamp() else (opening + timedelta(days=1)).timestamp()
+
+    def set_next_start(self, earliest):
+        # next_start_at is gameplay time; the broadcast begins one poster earlier.
+        broadcast = earliest - self.poster_seconds
+        allowed = self.allowed_start(broadcast)
+        self.data['next_start_at'] = allowed + self.poster_seconds
+        _, cutoff = self.window(self.data.get('broadcast_started_at', broadcast))
+        self.data['final_stream'] = broadcast >= cutoff.timestamp()
+
     def save(self):
         self.data['updated'] = time.time()
         write_state(self.path, self.data)
@@ -130,8 +164,9 @@ class BroadcastSchedule:
             return
         self.data.pop('ending', None)
         self.data.pop('transition', None)
-        earliest = max(now, self.data['deadline'])
-        self.data.update(phase='break', next_start_at=earliest, next_game=self.data['game'])
+        earliest = self.allowed_start(max(now, self.data['deadline'] - self.poster_seconds)) + self.poster_seconds
+        self.data.update(phase='overnight' if self.allowed_start(now) > now else 'break',
+                         next_start_at=earliest, next_game=self.data['game'])
         self.save()
 
     def preparing(self, now):
@@ -139,21 +174,33 @@ class BroadcastSchedule:
         self.save()
 
     def starting(self, now):
+        if self.allowed_start(now) != now:
+            self.data.update(phase='break', deadline=now)
+            self.refresh(now)
+            return False
         start = max(self.data['next_start_at'], now + self.poster_seconds)
-        self.data.update(phase='starting', deadline=start, next_start_at=start)
+        self.data.update(phase='starting', deadline=start, next_start_at=start, broadcast_started_at=now,
+                         final_stream=False)
         self.data.pop('waiting_for_capture', None)
         self.save()
+        return True
 
     def ending(self, now):
         self.data.update(phase='ending', deadline=now + self.poster_seconds,
                          session_ended_at=now, next_start_at=now + self.BREAK_SECONDS)
+        self.set_next_start(now + self.BREAK_SECONDS)
         self.save()
 
     def start(self, now):
+        if 'broadcast_started_at' not in self.data and self.allowed_start(now) != now:
+            self.refresh(now)
+            return False
+        self.data.setdefault('broadcast_started_at', now)
         duration = self.data.get('resume_seconds', self.LIVE_SECONDS)
         self.data.update(phase='live', started_at=now, deadline=now + duration, session_seconds=duration,
                          next_game=self.games[(self.games.index(self.data['game']) + 1) % len(self.games)],
                          next_start_at=now + duration + self.BREAK_SECONDS)
+        self.set_next_start(now + duration + self.BREAK_SECONDS)
         self.data.pop('resume_seconds', None)
         self.data.pop('retry_at', None)
         self.data.pop('reason', None)
@@ -165,6 +212,9 @@ class BroadcastSchedule:
 
     def retry(self, now, reason):
         """Pause the game clock and retry after a beat without repeating the countdown."""
+        if 'broadcast_started_at' not in self.data and self.allowed_start(now) != now:
+            self.interrupt(now, reason, wait=False)
+            return False
         if self.data['phase'] == 'live':
             self.data['resume_seconds'] = max(0, self.data['deadline'] - now)
         self.data.update(phase='starting', next_start_at=now, deadline=now,
@@ -175,11 +225,13 @@ class BroadcastSchedule:
 
     def finish(self, now):
         end = self.data.pop('session_ended_at', now)
+        self.data.pop('broadcast_started_at', None)
         self.data.update(game=self.data['next_game'], phase='break',
                          deadline=end + self.BREAK_SECONDS, slot_id=uuid.uuid4().hex)
         self.refresh(now)
 
     def interrupt(self, now, reason='Broadcast interrupted; retrying a full session', *, wait=True):
+        self.data.pop('broadcast_started_at', None)
         self.data.update(phase='break', deadline=now + (self.BREAK_SECONDS if wait else 0),
                          reason=reason, slot_id=uuid.uuid4().hex)
         self.refresh(now)
@@ -198,6 +250,7 @@ class BroadcastSchedule:
         start = max(now, self.data['next_start_at'])
         result = []
         for offset in range(count):
+            start = self.allowed_start(start - self.poster_seconds) + self.poster_seconds
             result.append({'key': f"{self.data['slot_id']}:{offset}", 'game': game, 'start': start})
             game = self.games[(self.games.index(game) + 1) % len(self.games)]
             start += self.LIVE_SECONDS + self.BREAK_SECONDS

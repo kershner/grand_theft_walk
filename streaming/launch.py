@@ -228,7 +228,8 @@ def recover_session(schedule, games, obs, reason, now):
         games.walking(False)
     except (RuntimeError, FileNotFoundError):
         pass
-    schedule.retry(now, reason)
+    if schedule.retry(now, reason) is False:
+        return
     if obs is not None:
         try:
             obs.show_poster(schedule.data['game'], 'starting', schedule.data['next_start_at'])
@@ -263,6 +264,7 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False):
         live_started = None
         controller_unavailable_since = None
         service_retry_at = {}
+        poweroff = False
 
         def publish_offline(game, earliest, *, ending=False):
             start = earliest
@@ -380,15 +382,27 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False):
                             games.walking(False)
                             schedule.ending(time.time())
                             if obs is not None:
-                                obs.show_poster(schedule.data['game'], 'ending', schedule.data['next_start_at'])
+                                obs.show_poster(schedule.data['game'], 'ending', deadline=schedule.data['deadline'],
+                                                final_stream=schedule.data['final_stream'], next_game=schedule.data['next_game'])
                                 worker.submit(metadata.update, {}, schedule=dict(schedule.data))
                             games.close()
                             # Both the break and closing duration start when GTA has closed.
                             schedule.ending(time.time())
                     elif schedule.data['phase'] == 'ending':
+                        if now >= schedule.data['deadline'] and mode == 'prod' and schedule.data['final_stream']:
+                            # Arm Windows first so cleanup errors cannot prevent poweroff.
+                            subprocess.run(['shutdown.exe', '/s', '/f', '/t', '10'], check=True)
+                            poweroff = True
+                            break
+                        if obs is not None:
+                            obs.update_poster_text(schedule.data['game'], 'ending', deadline=schedule.data['deadline'],
+                                                   final_stream=schedule.data['final_stream'], next_game=schedule.data['next_game'])
                         if now >= schedule.data['deadline']:
+                            games.close()
                             if obs is not None:
                                 obs.stop_stream()
+                                worker.submit(metadata.update, {}, schedule=dict(schedule.data, phase='break',
+                                              game=schedule.data['next_game']))
                             schedule.data['obs_managed'] = False
                             schedule.finish(now)
                     elif schedule.data['phase'] == 'starting':
@@ -431,7 +445,8 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False):
                         schedule.refresh(now)
                         services_ready = all(state_exists(Path(service.args[service.args.index('--ready-record') + 1]))
                                              for service in services)
-                        if now >= schedule.data['next_start_at'] - schedule.poster_seconds and services_ready:
+                        if (now >= schedule.data['next_start_at'] - schedule.poster_seconds and services_ready
+                                and schedule.allowed_start(now) == now):
                             schedule.preparing(now)
                             if obs is not None:
                                 metadata.game = schedule.data['game']
@@ -444,11 +459,13 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False):
                             if obs is not None:
                                 obs.show_poster(schedule.data['game'], 'starting',
                                     max(schedule.data['next_start_at'], time.time() + schedule.poster_seconds))
+                            # Use the same deadline for the opening duration and its countdown.
+                            if not schedule.starting(time.time()):
+                                continue
+                            if obs is not None:
                                 schedule.data['obs_managed'] = True
                                 schedule.save()
                                 obs.start_stream()
-                            # Use the same deadline for the opening duration and its countdown.
-                            schedule.starting(time.time())
                             logger.info("Opening poster live for %s minutes; GTA launches when the countdown reaches zero.",
                                         schedule.poster_seconds / 60)
                             if obs is not None:
@@ -464,6 +481,9 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False):
                 time.sleep(.5)
         finally:
             try:
+                if poweroff:
+                    schedule.finish(time.time())
+                    worker.submit(metadata.update, {}, schedule=dict(schedule.data))
                 if schedule.data['phase'] in ('live', 'preparing', 'starting', 'ending'):
                     publish_offline(schedule.data['game'], time.time() + schedule.BREAK_SECONDS)
                 if obs is not None:
@@ -473,6 +493,8 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False):
             finally:
                 try:
                     games.walking(False)
+                    if poweroff:
+                        games.close()
                     if schedule.data['phase'] in ('live', 'preparing', 'starting', 'ending'):
                         schedule.interrupt(time.time())
                 finally:
@@ -481,7 +503,7 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False):
                         if service.poll() is None:
                             service.terminate()
                             service.wait(timeout=10)
-                    worker.shutdown(wait=False, cancel_futures=True)
+                    worker.shutdown(wait=False, cancel_futures=not poweroff)
 
 
 logger = logging.getLogger(__name__)
@@ -548,14 +570,14 @@ class OBS:
         # Attach capture before the next game creates its DirectX context.
         time.sleep(float(self.settings.get("settle_seconds", 10)))
 
-    def show_poster(self, game, phase, next_start_at=None):
+    def show_poster(self, game, phase, next_start_at=None, **message_options):
         if self.settings.get('backgrounds', True) is False:
             raise RuntimeError('Scheduled opening and closing screens require OBS.backgrounds.')
-        self.update_poster_text(game, phase, next_start_at)
+        self.update_poster_text(game, phase, next_start_at, **message_options)
         self.client.set_current_program_scene(poster_scene(game))
 
-    def update_poster_text(self, game, phase, next_start_at=None):
-        text = poster_message(phase, next_start_at, time.time())
+    def update_poster_text(self, game, phase, next_start_at=None, **message_options):
+        text = poster_message(phase, next_start_at, time.time(), **message_options)
         if self.poster_text.get(game) != text:
             self.client.set_input_settings(f'GTW Status - {game}', {'text': text}, True)
             self.poster_text[game] = text

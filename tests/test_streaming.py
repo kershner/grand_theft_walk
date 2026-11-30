@@ -122,36 +122,77 @@ class ScheduledBroadcastTests(StateTestCase):
         with patch('core.config.time.time', return_value=now):
             return self.Schedule({}, now=now, path=self.path)
 
-    def test_sessions_and_two_hour_breaks_continue_across_midnight(self):
+    def test_sessions_keep_two_hour_breaks_and_skip_overnight_starts(self):
         schedule = self.schedule()
         plan = schedule.upcoming(self.now)
         self.assertEqual([item['start'] for item in plan[:5]], [self.at(value) for value in (
-            '2026-11-25T09:00:00','2026-11-25T13:00:00','2026-11-25T17:00:00',
-            '2026-11-25T21:00:00','2026-11-26T01:00:00')])
+            '2026-11-25T09:05:00','2026-11-25T13:05:00','2026-11-25T17:05:00',
+            '2026-11-25T21:05:00','2026-11-26T09:05:00')])
         self.assertEqual([item['game'] for item in plan[:4]], ['san_andreas','vice_city','gta_iii','san_andreas'])
         self.assertTrue(schedule.start(self.now))
         schedule.finish(self.now + 7200)
         self.assertEqual(schedule.data['game'], 'vice_city')
         self.assertEqual(schedule.data['next_start_at'], self.now + 14400)
 
-    def test_late_night_and_early_morning_sessions_start_immediately(self):
-        for timestamp in ('2026-11-25T23:59:00', '2026-11-26T01:00:00', '2026-11-26T08:00:00'):
+    def test_2359_broadcast_runs_full_session_across_midnight(self):
+        now = self.at('2026-11-25T23:59:00')
+        schedule = self.schedule(now)
+        self.assertTrue(schedule.starting(now))
+        self.assertTrue(schedule.start(now + schedule.poster_seconds))
+        self.assertEqual(schedule.data['deadline'], now + schedule.poster_seconds + 7200)
+        self.assertTrue(schedule.data['final_stream'])
+        schedule.ending(schedule.data['deadline'])
+        self.assertTrue(schedule.data['final_stream'])
+        self.assertEqual(schedule.data['next_start_at'], self.at('2026-11-26T09:05:00'))
+
+    def test_midnight_and_early_morning_starts_are_deferred_even_when_requested(self):
+        for timestamp in ('2026-11-26T00:00:00', '2026-11-26T01:00:00', '2026-11-26T08:59:59'):
             with self.subTest(timestamp=timestamp):
                 now = self.at(timestamp)
                 schedule = self.schedule(now)
-                self.assertTrue(schedule.start(now))
-                self.assertEqual(schedule.data['deadline'], now + 7200)
-                self.assertEqual(schedule.data['next_start_at'], now + 14400)
-                plan = schedule.upcoming(now, count=20)
-                self.assertEqual([p['start'] for p in plan],
-                                 [now + 14400 * i for i in range(1, 21)])
+                schedule.request_start(now)
+                self.assertFalse(schedule.starting(now))
+                self.assertFalse(schedule.start(now))
+                obs = Mock()
+                launcher.recover_session(schedule, Mock(), obs, 'Offline retry', now)
+                obs.start_stream.assert_not_called()
+                self.assertEqual(schedule.data['phase'], 'overnight')
+                self.assertEqual(schedule.data['next_start_at'], self.at('2026-11-26T09:05:00'))
+
+    def test_configurable_cutoff_and_recovery_of_existing_final_stream(self):
+        now = self.at('2026-11-25T21:59:00')
+        schedule = self.Schedule({'SCHEDULE': {'cutoff_time': '22:00'}}, now=now, path=self.path)
+        self.assertTrue(schedule.starting(now))
+        schedule.start(now + 300)
+        self.assertTrue(schedule.data['final_stream'])
+        schedule.retry(now + 1800, 'Reconnect')
+        self.assertTrue(schedule.start(now + 1810))
+        self.assertEqual(schedule.data['session_seconds'], 5700)
+        self.assertTrue(schedule.data['final_stream'])
+        self.assertFalse(schedule.starting(self.at('2026-11-25T22:00:00')))
+
+    def test_existing_stream_recovery_after_midnight_is_not_deferred(self):
+        now = self.at('2026-11-25T23:59:00')
+        schedule = self.schedule(now)
+        schedule.starting(now)
+        schedule.start(now + 300)
+        schedule.retry(now + 1800, 'Reconnect')
+        restored = self.Schedule({}, now=now + 1801, path=self.path, resume_live=True)
+        self.assertEqual(restored.data['next_start_at'], now + 1800)
+        self.assertTrue(restored.start(now + 1810))
+        self.assertTrue(restored.data['final_stream'])
+
+    def test_daily_times_reject_invalid_values(self):
+        for cutoff in ('24:00', '09:00', '00:00+01:00', None):
+            with self.subTest(cutoff=cutoff), self.assertRaises(ValueError):
+                self.Schedule.daily_times({'SCHEDULE': {'cutoff_time': cutoff}})
 
     def test_start_command_skips_break_and_stale_retry_but_keeps_opening_countdown(self):
         schedule = self.schedule()
         schedule.data.update(deadline=self.now + 7200, resume_seconds=123, retry_at=self.now + 60)
         schedule.request_start(self.now, 'vice_city')
         self.assertEqual(schedule.data['game'], 'vice_city')
-        self.assertEqual(schedule.data['next_start_at'], self.now)
+        self.assertEqual(schedule.data['next_start_at'], self.now + schedule.poster_seconds)
         self.assertNotIn('resume_seconds', schedule.data)
         schedule.starting(self.now)
         self.assertEqual(schedule.data['next_start_at'], self.now + schedule.poster_seconds)
@@ -165,18 +206,18 @@ class ScheduledBroadcastTests(StateTestCase):
         schedule.request_start(self.now + 60, 'vice_city')
         self.assertEqual(schedule.data, original)
 
-    def test_old_overnight_wait_becomes_a_normal_break(self):
+    def test_saved_overnight_wait_is_preserved(self):
         from core.files import write_state
         now = self.at('2026-11-26T00:30:00')
         write_state(self.path, dict(game='vice_city', phase='overnight',
                                    deadline=now + 1800, next_start_at=self.at('2026-11-26T09:00:00'),
                                    slot_id='previous'))
         schedule = self.schedule(now)
-        self.assertEqual(schedule.data['phase'], 'break')
-        self.assertEqual(schedule.data['next_start_at'], now + 1800)
+        self.assertEqual(schedule.data['phase'], 'overnight')
+        self.assertEqual(schedule.data['next_start_at'], self.at('2026-11-26T09:05:00'))
         self.assertEqual(schedule.data['game'], 'vice_city')
 
-    def test_resuming_live_session_removes_morning_deferral_without_resetting_gameplay(self):
+    def test_resuming_final_stream_preserves_gameplay_and_morning_deferral(self):
         from core.files import read_state, write_state
         now = self.at('2026-11-25T21:00:00')
         schedule = self.schedule(now)
@@ -187,7 +228,8 @@ class ScheduledBroadcastTests(StateTestCase):
         restored = self.Schedule({}, now=now + 3600, path=self.path, resume_live=True)
         self.assertEqual(restored.data['started_at'], now)
         self.assertEqual(restored.data['deadline'], now + 7200)
-        self.assertEqual(restored.data['next_start_at'], now + 14400)
+        self.assertEqual(restored.data['next_start_at'], self.at('2026-11-26T09:05:00'))
+        self.assertTrue(restored.data['final_stream'])
 
 
     def test_uninterrupted_live_stream_retains_its_original_end_time(self):
@@ -229,7 +271,15 @@ class ScheduledBroadcastTests(StateTestCase):
         self.now = self.at('2026-11-25T23:00:00')
         self.check_countdown_and_closing()
 
-    def check_countdown_and_closing(self):
+    def test_failed_stream_stop_cannot_prevent_poweroff(self):
+        self.now = self.at('2026-11-25T23:00:00')
+        self.check_countdown_and_closing(stop_fails=True)
+
+    def test_failed_game_cleanup_cannot_prevent_poweroff(self):
+        self.now = self.at('2026-11-25T23:00:00')
+        self.check_countdown_and_closing(cleanup_fails=True)
+
+    def check_countdown_and_closing(self, stop_fails=False, cleanup_fails=False):
         from copy import deepcopy
         from chat import twitch
         records, events, clock = {}, [], [self.now]
@@ -246,11 +296,26 @@ class ScheduledBroadcastTests(StateTestCase):
         obs.capture_ready.return_value = True
         games.active.snapshot.return_value = {'ready': True}
         def note(name):
-            return lambda *args: events.append((name, clock[0]))
+            return lambda *args, **kwargs: events.append((name, clock[0]))
         for method in ('start_stream', 'stop_stream', 'show_poster', 'show_game'):
             getattr(obs, method).side_effect = note(method)
+        if stop_fails:
+            def failed_stop():
+                events.append(('stop_stream', clock[0]))
+                raise RuntimeError('OBS did not stop')
+            obs.stop_stream.side_effect = failed_stop
         games.walking.side_effect = lambda enabled: events.append(('walking', clock[0])) if enabled else None
-        games.close.side_effect = note('game_close')
+        def close_game():
+            events.append(('game_close', clock[0]))
+            if cleanup_fails:
+                raise RuntimeError('Game did not close')
+        games.close.side_effect = close_game
+        def close_obs():
+            try:
+                obs.stop_stream()
+            except RuntimeError:
+                pass
+        obs.close.side_effect = close_obs
         def prepare(game):
             events.append(('game_launch', clock[0]))
             clock[0] += 30  # Loading time must not consume the two-hour session.
@@ -274,6 +339,7 @@ class ScheduledBroadcastTests(StateTestCase):
             patch.object(launcher, 'ManagedGames', return_value=games),
             patch.object(launcher, 'ThreadPoolExecutor', return_value=worker),
             patch.object(launcher.subprocess, 'Popen', side_effect=spawn),
+            patch.object(launcher.subprocess, 'run', side_effect=note('poweroff')),
             patch.object(launcher, 'wait_for_chat'),
             patch.object(launcher, 'state_exists', return_value=True),
             patch.object(launcher, 'twitch_settings'),
@@ -282,8 +348,19 @@ class ScheduledBroadcastTests(StateTestCase):
         with ExitStack() as stack:
             for replacement in replacements:
                 stack.enter_context(replacement)
-            with self.assertRaises(KeyboardInterrupt):
-                launcher.run_session({'SCHEDULE': {'poster_minutes': 3}}, self.root/'parameters.json', None)
+            if self.now == self.at('2026-11-25T23:00:00'):
+                with self.assertRaisesRegex(RuntimeError, 'Game did not close') if cleanup_fails else nullcontext():
+                    launcher.run_session({'SCHEDULE': {'poster_minutes': 3}}, self.root/'parameters.json', None)
+                self.assertIn(('poweroff', self.now + 7590), events)
+                self.assertLess(events.index(('poweroff', self.now + 7590)), events.index(('stop_stream', self.now + 7590)))
+                launcher.subprocess.run.assert_called_once_with(['shutdown.exe', '/s', '/f', '/t', '10'], check=True)
+                self.assertEqual(service.terminate.call_count, 2)
+                self.assertEqual(service.wait.call_count, 2)
+                worker.shutdown.assert_called_once_with(wait=False, cancel_futures=False)
+            else:
+                with self.assertRaises(KeyboardInterrupt):
+                    launcher.run_session({'SCHEDULE': {'poster_minutes': 3}}, self.root/'parameters.json', None)
+                self.assertFalse(any(name == 'poweroff' for name, _ in events))
         self.assertIn(('start_stream', self.now), events)
         self.assertIn(('game_launch', self.now + 180), events)
         self.assertLess(events.index(('show_game', self.now + 180)), events.index(('game_launch', self.now + 180)))
@@ -310,15 +387,28 @@ class PosterTitleTests(StateTestCase):
             self.assertEqual(title, poster_message('starting', 430, now))
             self.assertEqual(title, "Walkin' starting soon: " + remaining)
 
-    def test_closing_title_uses_generic_break_message(self):
-        for next_start in (8200, 100000):
-            schedule = {'phase': 'ending', 'next_start_at': next_start}
-            with patch('chat.twitch.time.time', return_value=1000):
-                self.metadata.update({}, now=1000, schedule=schedule)
-            self.assertEqual(self.metadata.request.call_args.kwargs['json']['title'],
-                             poster_message('ending', next_start, 1000))
-            self.assertEqual(poster_message('ending', next_start, 1000),
-                             "Taking a break! Back in a while...")
+    def test_closing_title_matches_poster_countdown_and_next_game(self):
+        for final, prefix in ((False, 'Back in a while'), (True, 'Back tomorrow')):
+            for game, title in (('vice_city', 'Vice City'), ('san_andreas', 'San Andreas'), ('gta_iii', 'GTA III')):
+                schedule = dict(phase='ending', next_start_at=8200, deadline=1180, next_game=game, final_stream=final)
+                with patch('chat.twitch.time.time', return_value=1000):
+                    self.metadata.update({}, now=1000, schedule=schedule)
+                expected = f'{prefix} with {title}! Stream ends in 3m00s'
+                self.assertEqual(self.metadata.request.call_args.kwargs['json']['title'], expected)
+                self.assertEqual(poster_message('ending', now=1000, deadline=1180, next_game=game, final_stream=final), expected)
+        self.assertTrue(poster_message('ending', now=1200, deadline=1180, next_game='vice_city').endswith('0m00s'))
+
+    def test_chat_warning_and_closing_countdown_use_next_game(self):
+        from chat.bot import ChatBot
+        bot = ChatBot(control=Mock())
+        for final, prefix in ((False, 'Back in a while'), (True, 'Back tomorrow')):
+            schedule = dict(phase='live', deadline=1600, slot_id=str(final), next_game='vice_city', final_stream=final)
+            with patch.object(bot, '_schedule', return_value=schedule), patch('chat.bot.time.time', return_value=1000):
+                self.assertEqual(bot._schedule_warning(), [f'The stream is ending in 10 minutes!  {prefix} with Vice City!'])
+                self.assertEqual(bot._schedule_warning(), [])
+                schedule.update(phase='ending', deadline=1180)
+                self.assertEqual(bot._schedule_warning(), [f'{prefix} with Vice City! Stream ends in 3m00s'])
+                self.assertEqual(bot._schedule_warning(), [])
 
     def test_waiting_title_matches_poster_when_capture_is_missing(self):
         self.metadata.update({}, schedule={'phase': 'starting', 'next_start_at': 100,

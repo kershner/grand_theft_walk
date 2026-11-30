@@ -18,7 +18,7 @@ from core.config import load_parameters, twitch_settings
 from core.files import StateStore, write_state
 from core.runtime import WalkerControl, chat_ready, configure_logging
 from games import ACTIVE_GAMES, ROOT, get_game
-from streaming.obs import poster_message
+from streaming.obs import poster_message, break_message
 
 
 logger = logging.getLogger(__name__)
@@ -46,11 +46,10 @@ class TwitchRateLimit(RuntimeError):
 def offline_title(schedule, now=None):
     now = time.time() if now is None else now
     game = schedule.get('next_game') if schedule.get('phase') in ('live', 'ending') else schedule.get('game')
-    title = get_game(game).title
     zone = ZoneInfo('America/New_York')
     start = datetime.fromtimestamp(schedule['next_start_at'], zone)
     clock = start.strftime('%I:%M %p').lstrip('0')
-    return f'Taking a break · {title} goes live at {clock} ET'
+    return f"{break_message(game, schedule.get('final_stream', False))} · Next stream at {clock} ET"
 
 
 class StreamMetadata:
@@ -91,7 +90,9 @@ class StreamMetadata:
         schedule = schedule.get('transition', schedule)
         if schedule.get('phase') in ('starting', 'ending'):
             phase = 'waiting' if schedule.get('waiting_for_capture') else schedule['phase']
-            title = poster_message(phase, schedule['next_start_at'], time.time())
+            title = poster_message(phase, schedule['next_start_at'], time.time(),
+                                   deadline=schedule.get('deadline'), final_stream=schedule.get('final_stream', False),
+                                   next_game=schedule.get('next_game'))
         elif schedule.get('phase') and (schedule['phase'] != 'live' or schedule.get('ending')):
             title = offline_title(schedule)
         else:

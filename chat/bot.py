@@ -410,6 +410,11 @@ class ChatBot:
     def _schedule_warning(self):
         schedule = self._schedule()
         if schedule.get('phase'):
+            if schedule['phase'] == 'ending' and self.announced_ending != schedule.get('slot_id'):
+                self.announced_ending = schedule.get('slot_id')
+                from streaming.obs import poster_message
+                return [poster_message('ending', deadline=schedule['deadline'], next_game=schedule['next_game'],
+                                       final_stream=schedule.get('final_stream', False))]
             if schedule['phase'] != 'live':
                 return []
             remaining = schedule['deadline'] - time.time()
@@ -420,7 +425,9 @@ class ChatBot:
                 return [offline_title(schedule.get('transition', schedule))]
             if STREAM_WARNING_SECONDS - 60 < remaining <= STREAM_WARNING_SECONDS and self.warned_slot != identity:
                 self.warned_slot = identity
-                return ['The stream is ending in 10 minutes!  Back in two hours.']
+                from streaming.obs import break_message
+                return ['The stream is ending in 10 minutes!  ' + break_message(
+                    schedule['next_game'], schedule.get('final_stream', False))]
             return []
         return []
 
