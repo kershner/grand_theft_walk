@@ -262,6 +262,8 @@ class WalkingPilot:
         self.history = history
         self.history_session = None
         self.history_retry_at = 0.
+        self.hazards = deque(maxlen=512)
+        self.hazards_loaded = False
         self.reset()
 
     def reset(self):
@@ -341,6 +343,9 @@ class WalkingPilot:
             return
         session = str(state['pid'])
         try:
+            if not self.hazards_loaded:
+                self.hazards.extend(reversed(self.history.hazards()))
+                self.hazards_loaded = True
             if session != self.history_session:
                 if self.history_session:
                     self.save_history(force=True)
@@ -693,6 +698,8 @@ class WalkingPilot:
         self.pause(now, water=True)
 
     def can_resume_forward(self, position, now):
+        if self.hazard_ahead(position, self.forward_heading):
+            return False
         if self.blocked_forward_position is not None:
             dx = self.blocked_forward_position[0] - position[0]
             dy = self.blocked_forward_position[1] - position[1]
@@ -715,6 +722,53 @@ class WalkingPilot:
         if clear is not None:
             self.restore_probe = None
         return clear is True
+
+    def remember_wedge(self, position, facing, now):
+        """A stationary unsupported ped is failed terrain, not a continuing fall."""
+        if not any(math.dist(position, point) < 2 for point in self.hazards):
+            self.hazards.append(position)
+            if self.history:
+                try:
+                    self.history.remember_hazard(position)
+                except (OSError, ValueError, sqlite3.Error) as error:
+                    logger.warning('Could not save wedged terrain: %s', error)
+        self.course = self.forward_heading = facing + math.pi
+        self.episode = RecoveryEpisode(position, self.course, self.journey_time)
+        self.phase = 'detouring'
+        self.route_changes += 1
+        self.stalls += 1
+        self.route_change_reason = 'stationary unsupported player'
+        self.request_jump = False
+        self.restore_probe = self.water_probe = None
+        self.walking_speed.pause()
+        if self.history and self.history_session:
+            self.history.event('wedged_terrain', dict(position=position, course=self.course))
+
+    def hazard_ahead(self, position, bearing):
+        """Avoid approaching a failed spot, while allowing movement out of it."""
+        dx, dy = -math.sin(bearing), math.cos(bearing)
+        for point in self.hazards:
+            if abs(point[2] - position[2]) > 2.5:
+                continue
+            x, y = point[0] - position[0], point[1] - position[1]
+            along, across = x * dx + y * dy, abs(x * dy - y * dx)
+            if along > .25 and along <= 7 and across < 3:
+                return True
+        return False
+
+    def avoid_hazards(self, position, facing):
+        if self.course is None or not self.hazard_ahead(position, self.course):
+            return False
+        candidates = [facing + step * math.pi / 6 for step in range(-5, 7)]
+        self.course = min(candidates, key=lambda bearing: (
+            self.hazard_ahead(position, bearing), abs(angle_delta(bearing, self.course))))
+        self.forward_heading = self.course
+        self.phase = 'detouring'
+        self.episode = RecoveryEpisode(position, self.course, self.journey_time)
+        self.route_changes += 1
+        self.route_change_reason = 'avoiding known wedged terrain'
+        self.request_jump = False
+        return True
 
     def relocate(self, position, facing, reason='discontinuous movement'):
         """Invalidate local intent and queries while retaining visited routes."""
@@ -802,11 +856,15 @@ class WalkingPilot:
                 self.forward_heading = self.course
         if target is not None and self.phase == 'walking' and not self.water_turn:
             self.course = self.forward_heading = heading_to(position, target)
+        avoided_hazard = self.avoid_hazards(position, facing)
         self.request_jump = False
         self.terrain.sensor.pump(now)
         if state.get('in_air') or not state.get('standing', True):
             self.pause(now, reset_loop=False)
-            return self.course, True, 'continuing through jump or fall'
+            self.status = ('terrain recovery: escaping unsupported ground'
+                           if not state.get('in_air') and self.route_change_reason == 'stationary unsupported player'
+                           else 'continuing through jump or fall')
+            return self.course, True, self.status
         replanned = self.replan_if_looping(position, facing, now)
         aligned = abs(angle_delta(self.course, facing)) <= .25
         measuring = commanded and aligned and not self.water_turn and not state.get('in_water') and not replanned
@@ -859,13 +917,15 @@ class WalkingPilot:
         if not moving:
             self.pause(now, water=True)
         self.status = ('turning away from water' if not moving else
-                       status or ('exploring: abandoned looping heading; following a new course' if replanned
+                       status or ('avoiding known wedged terrain' if avoided_hazard else
+                                  'exploring: abandoned looping heading; following a new course' if replanned
                                   else 'walking: holding clear course'))
         self.terrain.sensor.pump(now)
         return self.course, moving, self.status
 
     def report(self):
         return {'policy': 'movement_first', 'phase': self.phase, 'status': self.status, 'course': self.course,
+                'known_terrain_hazards': len(self.hazards),
                 'water_sensing': self.water_status, 'recovery_attempts': self.attempts,
                 'forward_heading': self.forward_heading,
                 'blocked_forward_position': self.blocked_forward_position,

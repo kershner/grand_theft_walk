@@ -251,6 +251,21 @@ class NavigationHistory:
                        'ON navigation_events(scope,recorded)')
             db.execute('CREATE TABLE IF NOT EXISTS navigation_state ('
                        'scope TEXT PRIMARY KEY,session TEXT,segment TEXT,updated REAL,metadata TEXT)')
+            db.execute('CREATE TABLE IF NOT EXISTS navigation_hazards ('
+                       'scope TEXT,cell TEXT,x REAL,y REAL,z REAL,updated REAL,'
+                       'PRIMARY KEY(scope,cell))')
+
+    def hazards(self):
+        with closing(self.connect()) as db:
+            return db.execute('SELECT x,y,z FROM navigation_hazards WHERE scope=? '
+                              'ORDER BY updated DESC LIMIT 512', (self.scope,)).fetchall()
+
+    def remember_hazard(self, position):
+        cell = ','.join(str(round(value / size)) for value, size in zip(position, (4, 4, 3)))
+        with closing(self.connect()) as db, db:
+            db.execute('INSERT INTO navigation_hazards VALUES (?,?,?,?,?,?) '
+                       'ON CONFLICT(scope,cell) DO UPDATE SET updated=excluded.updated',
+                       (self.scope, cell, *position, time.time()))
 
     def connect(self):
         return sqlite3.connect(self.database, timeout=.1)

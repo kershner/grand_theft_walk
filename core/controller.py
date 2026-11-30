@@ -70,6 +70,8 @@ class Walking:
         self.jump_sites = deque(maxlen=32)
         self.recoveries = 0
         self.paused_at = None
+        self.wedge_observation = None
+        self.wedge_retry_at = 0.
 
     def steer(self, direction, mode, state, amount=1):
         if type(amount) is not int or not 1 <= amount <= 100 or not can_control(state):
@@ -86,6 +88,7 @@ class Walking:
             self.manual_until = time.monotonic() + amount * SECONDS_PER_STEP
         else:
             return False
+        self.wedge_observation = None
         if mode != 'mission':
             self.explore_manual_origin = dict(state['position'])
             self.jump_action = self.recovery_jump_request = None
@@ -94,6 +97,7 @@ class Walking:
         return True
 
     def stop(self):
+        self.wedge_observation = None
         self.keys.release()
         if self.pilot and self.pilot.course is not None:
             self.pilot.reset()
@@ -125,6 +129,7 @@ class Walking:
     def pause(self, now, *, reset_loop=True):
         """Pause clocks without resetting the journey or recovery budget."""
         self.keys.release()
+        self.wedge_observation = None
         self.commanded = False
         self.smooth_turn.reset()
         if self.paused_at is None:
@@ -237,6 +242,33 @@ class Walking:
                 'settling': 'obstacle recovery: recovering from landing',
                 'grace': 'obstacle recovery: recovering from landing'}[action.phase]
 
+    def detect_wedge(self, state, now):
+        position = tuple(state['position'][axis] for axis in ('x', 'y', 'z'))
+        safe = (not state.get('standing', True) and not state.get('in_air')
+                and not state.get('in_water') and state.get('ped_state', 0) in (0, 1)
+                and abs(state.get('vertical_speed', 0)) < .03)
+        previous = self.wedge_observation
+        if not safe:
+            self.wedge_observation = None
+            return False
+        if (previous is None or not 0 <= now - previous[1] <= 1
+                or math.dist(position, previous[2]) > .75):
+            previous = (now, now, position)
+        self.wedge_observation = (previous[0], now, previous[2])
+        if now - previous[0] < 4 or now < self.wedge_retry_at:
+            return False
+        facing = state.get('camera_heading')
+        facing = state['heading'] if facing is None else facing
+        self.finish_jump(state, now)
+        self.pilot.remember_wedge(position, facing, now)
+        self.navigator.avoid_target(now)
+        self.recoveries = self.pilot.stalls
+        self.wedge_observation = None
+        # A half-turn takes several seconds with acceleration-limited steering.
+        # Let the escape finish before choosing another direction.
+        self.wedge_retry_at = now + 12
+        return True
+
     def tick(self, state, enabled, mode="free"):
         self.set_mode(mode)
         now = time.monotonic()
@@ -250,6 +282,7 @@ class Walking:
             self.manual_direction = None
             self.keys.release()
         if self.manual_turn or self.manual_direction:
+            self.wedge_observation = None
             self.resume(now)
             if self.pilot:
                 self.pilot.pause(now)
@@ -276,6 +309,7 @@ class Walking:
         facing = state.get('camera_heading')
         facing = state['heading'] if facing is None else facing
         if self.pilot.observe_state(state):
+            self.wedge_observation = None
             self.jump_action = self.recovery_jump_request = None
             self.navigator.reset()
             self.navigator.break_connection()
@@ -291,6 +325,7 @@ class Walking:
             self.pause(now)
             return 'stopped'
         self.resume(now)
+        wedged = self.detect_wedge(state, now)
         jumping = self.jump_motion(state, now)
         if jumping is not None:
             return jumping
@@ -323,6 +358,8 @@ class Walking:
         self.keys.set(self.walk_modifier | ({'forward'} if moving else set()))
         if target is not None and moving and self.pilot.phase == 'walking' and status == 'walking: holding clear course':
             status = self.navigator.message
+        if wedged:
+            status = 'terrain recovery: escaping stationary unsupported state'
         return 'aligning with walking course' if self.aligning else status
 
 

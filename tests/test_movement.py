@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from tests.fixtures import StateTestCase
 from core.controller import JumpAction, Walking
+from core.files import NavigationHistory
 from core.navigation import Node, PedestrianGraph, RecoveryEpisode, WalkingSpeed, angle_delta
 from core.terrain import WalkingPilot
 
@@ -584,6 +585,57 @@ class RecoveryTests(StateTestCase):
         self.assertIsNone(movement.jump_action)
         self.assertIs(movement.pilot.episode, episode)
         self.assertEqual(movement.pilot.stalls, 0)
+
+    def test_stationary_unsupported_state_becomes_remembered_terrain(self):
+        for mode in ('explore', 'mission'):
+            movement = self.movement(mode)
+            self.state.update(standing=False, in_air=False, vertical_speed=-.0002)
+            movement.jump_action = JumpAction('settling', 0., (0., 0., 0.))
+            for frame in range(42):
+                self.tick(movement, frame / 10)
+            self.assertIsNone(movement.jump_action, mode)
+            self.assertEqual(list(movement.pilot.hazards), [(0., 0., 0.)], mode)
+            self.assertGreater(abs(angle_delta(movement.pilot.course, 0.)), math.pi / 2)
+            self.assertEqual(movement.pilot.stalls, 1)
+            self.assertEqual(movement.pilot.route_change_reason, 'stationary unsupported player')
+
+    def test_wedge_detection_excludes_falls_motion_pauses_and_manual_input(self):
+        for kind in ('airborne', 'falling', 'moving', 'paused', 'disabled', 'manual', 'water'):
+            with self.subTest(kind=kind):
+                movement = self.movement()
+                self.state.update(standing=False, in_air=kind == 'airborne',
+                                  vertical_speed=-.2 if kind == 'falling' else 0.,
+                                  paused=kind == 'paused', in_water=kind == 'water')
+                for frame in range(81):
+                    self.state['position']['x'] = frame / 10 if kind == 'moving' else 0.
+                    if kind == 'manual':
+                        movement.manual_direction, movement.manual_until = 'forward', 20.
+                    self.tick(movement, frame / 10, kind != 'disabled')
+                self.assertFalse(movement.pilot.hazards)
+        self.state.update(paused=False, in_water=False)
+
+    def test_learned_hazard_survives_restart_and_changes_future_mission_course(self):
+        history = NavigationHistory('test-navigation')
+        movement = self.movement('mission')
+        movement.pilot.history = history
+        self.state.update(pid=123, identity='player')
+        movement.pilot.observe_state(self.state)
+        movement.pilot.remember_wedge((0., 5., 0.), 0., 0.)
+        history.flush({}, force=True)
+        # A new pilot and game session must still know about this failed spot.
+        pilot = WalkingPilot(self.terrain, history=NavigationHistory('test-navigation'))
+        self.state.update(pid=456, standing=True, in_air=False)
+        course, _, _ = pilot.tick(self.state, 1., target=(0., 20., 0.))
+        self.assertEqual(list(pilot.hazards), [(0., 5., 0.)])
+        self.assertFalse(pilot.hazard_ahead((0., 0., 0.), course))
+        self.assertGreater(abs(angle_delta(course, 0.)), .2)
+        self.assertEqual(pilot.route_change_reason, 'avoiding known wedged terrain')
+        self.assertFalse(pilot.hazard_ahead((0., 0., 5.), 0.))
+        pilot.reset()
+        self.assertTrue(pilot.hazards)
+        pilot.relocate((100., 0., 0.), 0.)
+        self.assertTrue(pilot.hazards)
+        self.assertFalse(pilot.hazard_ahead((0., 6., 0.), 0.))
 
     def test_jump_budget_is_preserved_across_mode_switches(self):
         movement = self.movement()
