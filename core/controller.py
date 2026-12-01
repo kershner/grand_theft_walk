@@ -350,6 +350,10 @@ class Walking:
             return 'stopped'
         self.resume(now)
         wedged = self.detect_wedge(state, now)
+        in_water = state.get('in_water')
+        if (in_water and getattr(self.terrain, 'can_swim', False) and not state.get('in_air')
+                and self.jump_action is not None):
+            self.finish_jump(state, now)
         jumping = self.jump_motion(state, now)
         if jumping is not None:
             return jumping
@@ -367,7 +371,7 @@ class Walking:
         if self.pilot.request_jump:
             self.jump_action = JumpAction('back', now, position)
             return self.jump_motion(state, now)
-        if self.pilot.stalls > previous_stalls and self.pilot.attempts == 3:
+        if self.pilot.stalls > previous_stalls and self.pilot.attempts == 3 and not in_water:
             self.turn_backoff = (now, position)
             backoff = self.back_up_and_turn(state, now)
             if backoff is not None:
@@ -685,9 +689,12 @@ class Controller:
         # actions. Backing up or jumping in the same small space is not escape.
         stalled = False
         position = state.get('position')
+        in_water = state.get('in_water')
+        swimming = in_water and getattr(getattr(self.movement, 'terrain', None), 'can_swim', False)
+        on_foot = not in_water and state.get('ped_state', 0) in (0, 1)
         recovering_jump = self.movement.jump_action is not None
-        if (autonomous and position and not state.get('in_water')
-                and (state.get('ped_state', 0) in (0, 1) or recovering_jump)):
+        if (autonomous and position
+                and (swimming or on_foot or (not in_water and recovering_jump))):
             point = tuple(position[a] for a in ('x', 'y', 'z'))
             previous = getattr(self, 'no_progress', None)
             identity = state.get('identity')
@@ -699,11 +706,10 @@ class Controller:
             stalled = now - previous[0] >= NO_PROGRESS_SECONDS
         else:
             self.no_progress = None
-        loop = (pilot and pilot.loop_respawn and state.get('standing') and not state.get('in_air')
+        loop = (pilot and pilot.loop_respawn and state.get('standing') and not in_water
                 and self.movement.jump_action is None)
-        safe = (not state.get('in_air') and not state.get('in_water')
-                and state.get('ped_state', 0) in (0, 1)
-                and abs(state.get('vertical_speed', 0)) < .03)
+        safe = (not state.get('in_air')
+                and (swimming or (on_foot and abs(state.get('vertical_speed', 0)) < .03)))
         if (autonomous and safe and (stalled or loop)
                 and now - self.last_loop_respawn >= NO_PROGRESS_SECONDS):
             self.automatic_respawn_reason = ('no progress beyond 8m for 120s' if stalled

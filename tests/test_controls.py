@@ -400,6 +400,25 @@ class ControllerRespawnTests(StateTestCase):
             self.assertIsNone(controller.automatic_respawn(state, now))
         self.assertIsNotNone(controller.automatic_respawn(state, 120))
 
+    def test_swimming_recovery_keeps_timer_across_water_entry(self):
+        controller, state = self.stationary_controller()
+        controller.movement.terrain = SimpleNamespace(can_swim=True)
+        for now in range(120):
+            if now == 20:
+                state.update(in_water=True, standing=False, ped_state=24, vertical_speed=.05)
+            state['position']['x'] = 2. if now % 20 < 3 else 0.
+            state['heading'] = now * .1
+            self.assertIsNone(controller.automatic_respawn(state, now))
+        self.assertEqual(controller.automatic_respawn(state, 120)['session'], 'session')
+
+    def test_swimming_away_resets_inactivity_timer(self):
+        controller, state = self.stationary_controller()
+        controller.movement.terrain = SimpleNamespace(can_swim=True)
+        state.update(in_water=True, standing=False, ped_state=24)
+        for now in range(240):
+            state['position']['x'] = now * .1
+            self.assertIsNone(controller.automatic_respawn(state, now))
+
     def test_resetting_local_recovery_cycle_does_not_delay_no_progress_respawn(self):
         from core.terrain import WalkingPilot
 

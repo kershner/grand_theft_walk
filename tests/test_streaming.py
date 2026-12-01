@@ -283,8 +283,9 @@ class ScheduledBroadcastTests(StateTestCase):
         schedule.retry(self.now + 1800, 'Controller disconnected')
         self.assertEqual(schedule.data['resume_seconds'], 5400)
         self.assertEqual(schedule.data['retry_at'], self.now + 1805)
-        self.assertEqual(poster_message('starting', schedule.data['next_start_at'], self.now + 1801),
-                         "Walkin' starting soon...")
+        self.assertEqual(poster_message('starting', schedule.data['next_start_at'], self.now + 1801,
+                                        game=schedule.data['game']),
+                         "San Andreas walkin' starting soon...")
         schedule.start(self.now + 1810)
         self.assertEqual(schedule.data['session_seconds'], 5400)
         self.assertEqual(schedule.data['deadline'], self.now + 7210)
@@ -292,8 +293,9 @@ class ScheduledBroadcastTests(StateTestCase):
     def test_shared_duration_controls_opening_and_closing(self):
         schedule = self.Schedule({'SCHEDULE': {'poster_minutes': 3}}, now=self.now, path=self.path)
         schedule.starting(self.now)
-        self.assertEqual(poster_message('starting', schedule.data['next_start_at'], self.now),
-                         "Walkin' starting soon: 3m")
+        self.assertEqual(poster_message('starting', schedule.data['next_start_at'], self.now,
+                                        game=schedule.data['game']),
+                         "San Andreas walkin' starting soon: 3m")
         schedule.start(self.now + 180)
         schedule.ending(self.now + 7380)
         self.assertEqual(schedule.data['deadline'], self.now + 7560)
@@ -426,7 +428,7 @@ class PosterTitleTests(StateTestCase):
             self.assertEqual(updates[1].args, ('GTW Countdown - vice_city', {'text': 'Stream ends in 19s'}, True))
             obs.update_poster_text('vice_city', 'starting', 1065)
             self.assertEqual(obs.client.set_input_settings.call_args_list[-2].args[1],
-                             {'text': "Walkin' starting soon: 1m5s"})
+                             {'text': "Vice City walkin' starting soon: 1m5s"})
             self.assertEqual(obs.client.set_input_settings.call_args.args[1], {'text': ''})
 
     def test_recovered_broadcast_updates_layout_only_when_poster_is_needed(self):
@@ -447,13 +449,13 @@ class PosterTitleTests(StateTestCase):
         self.metadata.request = Mock()
 
     def test_opening_title_matches_poster_each_second(self):
-        schedule = {'phase': 'starting', 'next_start_at': 430}
+        schedule = {'phase': 'starting', 'game': 'gta_iii', 'next_start_at': 430}
         for now, remaining in ((100, '5m30s'), (101, '5m29s')):
             with patch('chat.twitch.time.time', return_value=now):
                 self.assertTrue(self.metadata.update({}, now=now, schedule=schedule))
             title = self.metadata.request.call_args.kwargs['json']['title']
-            self.assertEqual(title, poster_message('starting', 430, now))
-            self.assertEqual(title, "Walkin' starting soon: " + remaining)
+            self.assertEqual(title, poster_message('starting', 430, now, game='gta_iii'))
+            self.assertEqual(title, "GTA III walkin' starting soon: " + remaining)
 
     def test_closing_title_matches_poster_countdown_and_next_game(self):
         for final, prefix in ((False, 'Back in a while'), (True, 'Back tomorrow')):
@@ -481,7 +483,9 @@ class PosterTitleTests(StateTestCase):
     def test_waiting_title_matches_poster_when_capture_is_missing(self):
         self.metadata.update({}, schedule={'phase': 'starting', 'next_start_at': 100,
                                           'waiting_for_capture': True})
-        self.assertEqual(self.metadata.request.call_args.kwargs['json']['title'], poster_message('waiting'))
+        title = self.metadata.request.call_args.kwargs['json']['title']
+        self.assertEqual(title, poster_message('waiting', game='san_andreas'))
+        self.assertEqual(title, "San Andreas walkin' starting soon...")
 
     def test_twitch_rate_limit_honors_the_reset_window(self):
         from chat.twitch import StreamMetadata, TwitchRateLimit

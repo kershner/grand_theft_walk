@@ -13,7 +13,7 @@ import obsws_python
 
 from core.config import load_parameters
 from core.formatting import duration_text
-from games import ACTIVE_GAMES, ROOT
+from games import ACTIVE_GAMES, ROOT, get_game
 
 
 POSTERS = {game: f"{game}_poster_2560x1440.png" for game in ACTIVE_GAMES}
@@ -80,18 +80,19 @@ def break_message(next_game, final_stream=False):
     return f"Back {'tomorrow' if final_stream else 'in a while'} with {title}!"
 
 
-def poster_message(phase, next_start_at=None, now=None, *, deadline=None, final_stream=False, next_game=None,
-                   multiline=False):
+def poster_message(phase, next_start_at=None, now=None, *, game=None, deadline=None, final_stream=False,
+                   next_game=None, multiline=False):
     now = time.time() if now is None else now
-    if phase == 'waiting':
-        return "Walkin' starting soon..."
-    if phase == 'starting':
+    if phase in ('starting', 'waiting'):
+        message = f"{get_game(game).title} walkin' starting soon"
+        if phase == 'waiting':
+            return f'{message}...'
         if next_start_at is None:
             raise ValueError('The opening countdown requires the scheduled gameplay start time.')
-        remaining = max(0, math.ceil(next_start_at - now))
-        if remaining == 0:
-            return "Walkin' starting soon..."
-        return f"Walkin' starting soon: {duration_text(remaining)}"
+        remaining = math.ceil(next_start_at - now)
+        if remaining <= 0:
+            return f'{message}...'
+        return f'{message}: {duration_text(remaining)}'
     if phase == 'ending':
         message = break_message(next_game, final_stream)
         if deadline is not None:

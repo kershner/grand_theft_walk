@@ -961,7 +961,13 @@ class WalkingPilot:
         facing = state.get('camera_heading')
         facing = state['heading'] if facing is None else facing
         self.observed_facing = facing
-        self.motion_flags = (int(bool(state.get('in_water'))) | int(bool(state.get('standing', True))) << 1
+        in_water = bool(state.get('in_water'))
+        can_swim = getattr(self.terrain, 'can_swim', False)
+        swimming = in_water and can_swim
+        if can_swim and in_water != bool(getattr(self, 'motion_flags', 0) & 1):
+            self.walking_speed.pause()
+            self.alignment_stall = None
+        self.motion_flags = (int(in_water) | int(bool(state.get('standing', True))) << 1
                              | int(bool(state.get('in_air'))) << 2)
         if self.course is None:
             self.course = self.departure_course(position, facing)
@@ -970,7 +976,7 @@ class WalkingPilot:
         avoided_hazard = self.avoid_hazards(position, facing)
         self.request_jump = False
         self.terrain.sensor.pump(now)
-        if state.get('in_air') or not state.get('standing', True):
+        if state.get('in_air') or (not swimming and not state.get('standing', True)):
             self.pause(now, reset_loop=False)
             self.status = ('terrain recovery: escaping unsupported ground'
                            if not state.get('in_air') and self.route_change_reason == 'stationary unsupported player'
@@ -978,18 +984,21 @@ class WalkingPilot:
             return self.course, True, self.status
         replanned = self.replan_if_looping(position, facing, now)
         aligned = abs(angle_delta(self.course, facing)) <= .25
-        measuring = commanded and aligned and not self.water_turn and not state.get('in_water') and not replanned
-        event = self.walking_speed.motion(position, now, facing, commanded=measuring,
+        monitoring = not self.water_turn and (swimming or not in_water)
+        measuring = commanded and aligned and monitoring and not replanned
+        # Depth and surface bobbing do not describe progress along the swim heading.
+        motion_position = (position[0], position[1], 0.) if swimming else position
+        event = self.walking_speed.motion(motion_position, now, facing, commanded=measuring,
             wall_following=self.wall_following)
         # Alignment releases forward input, so the commanded-motion detector
         # cannot see a player wedged against garage geometry. Give ordinary
         # turns six seconds, then use the same turn/jump/back-up recovery as a
         # walking stall. Heading changes alone are not physical progress.
-        if not aligned and not self.water_turn and not state.get('in_water'):
+        if not aligned and monitoring:
             previous = self.alignment_stall
             if (previous is None or not 0 <= now - previous[1] <= 1
-                    or math.dist(position, previous[2]) >= .65):
-                previous = (now, now, position)
+                    or math.dist(motion_position, previous[2]) >= .65):
+                previous = (now, now, motion_position)
             self.alignment_stall = (previous[0], now, previous[2])
             if now - previous[0] >= 6:
                 event = 'blocked'
@@ -1010,7 +1019,7 @@ class WalkingPilot:
                 self.attempts = 0
         status = None
         if event:
-            status = self.recover(position, facing, now, event, can_jump)
+            status = self.recover(position, facing, now, event, can_jump and not in_water)
         if self.water_escape:
             self.dry_escape(position, now)
         water_aligned = abs(angle_delta(self.course, facing)) <= .2

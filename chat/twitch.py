@@ -91,6 +91,7 @@ class StreamMetadata:
         if schedule.get('phase') in ('starting', 'ending'):
             phase = 'waiting' if schedule.get('waiting_for_capture') else schedule['phase']
             title = poster_message(phase, schedule['next_start_at'], time.time(),
+                                   game=schedule.get('game', self.game),
                                    deadline=schedule.get('deadline'), final_stream=schedule.get('final_stream', False),
                                    next_game=schedule.get('next_game'))
         elif schedule.get('phase') and (schedule['phase'] != 'live' or schedule.get('ending')):

@@ -172,7 +172,7 @@ class SlidingTests(unittest.TestCase):
         self.assertAlmostEqual(course, math.pi / 2)
         pilot.can_resume_forward.assert_not_called()
 
-    def test_airborne_or_water_motion_does_not_trigger_sliding(self):
+    def test_airborne_or_non_swimmer_water_motion_does_not_trigger_sliding(self):
         for flag in ('in_air', 'in_water'):
             pilot = WalkingPilot(SimpleNamespace(sensor=Mock(), enabled=False, water=None))
             state = dict(position=dict(x=0., y=0., z=1.), heading=0.,
@@ -575,6 +575,37 @@ class RecoveryTests(StateTestCase):
     def tick(self, movement, now, enabled=True):
         with patch('core.controller.time.monotonic', return_value=now):
             return movement.tick(self.state, enabled, movement.mode)
+
+    def test_jump_into_water_ends_and_blocked_swimmer_turns(self):
+        self.terrain.can_swim = True
+        movement = self.movement()
+        movement.jump_supported = True
+        movement.jump_action = JumpAction('airborne', 0., (0., 0., 2.))
+        self.state.update(standing=False, in_water=True, ped_state=24)
+        for frame in range(121):
+            self.state['position']['z'] = math.sin(frame / 5) * .4
+            self.state['camera_heading'] = movement.pilot.course or 0.
+            self.tick(movement, frame / 10)
+            self.assertIsNone(movement.jump_action)
+            self.assertIsNone(movement.turn_backoff)
+        self.assertGreaterEqual(movement.pilot.stalls, 3)
+        self.assertEqual(movement.pilot.turns, movement.pilot.stalls)
+
+    def test_swimmer_sliding_along_obstacle_turns_toward_travel(self):
+        self.terrain.can_swim = True
+        movement = self.movement()
+        self.state.update(standing=False, in_water=True, ped_state=24)
+        for frame in range(41):
+            self.state['position']['x'] = -frame / 10
+            self.tick(movement, frame / 10)
+            if movement.pilot.sliding_turns:
+                break
+        self.assertEqual(movement.pilot.sliding_turns, 1)
+        self.assertAlmostEqual(movement.pilot.course, math.pi / 2)
+        self.assertIn('sliding', movement.pilot.status)
+        for offset in range(1, 6):
+            self.tick(movement, (frame + offset) / 10)
+        self.assertLess(movement.keys.turn.call_args.args[0], 0)
 
     def test_dry_escape_waits_turns_adopts_course_then_allows_normal_stall_recovery(self):
         movement = self.movement()

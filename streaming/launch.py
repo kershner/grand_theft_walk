@@ -583,7 +583,7 @@ class OBS:
         if self.poster_layout_pending:
             configure_backgrounds(self.client, self.settings)
             self.poster_layout_pending = False
-        text = poster_message(phase, next_start_at, time.time(), multiline=True, **message_options)
+        text = poster_message(phase, next_start_at, time.time(), game=game, multiline=True, **message_options)
         if self.poster_text.get(game) != text:
             message, _, countdown = text.partition('\n')
             self.client.set_input_settings(f'GTW Status - {game}', {'text': message}, True)
