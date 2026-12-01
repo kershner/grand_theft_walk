@@ -554,16 +554,18 @@ class WalkingPilot:
             retracing = sum(max(0., 6 - math.dist(probe, point[:2]))
                             for probe in points for _, point, _, _ in self.route_history
                             if abs(position[2] - point[2]) <= 2.5)
-            failed = sum(100 * max(0., 1 - abs(angle_delta(bearing, heading)) / (math.pi / 3))
+            failed = sum(100 * max(0., 1 - abs(angle_delta(bearing, heading)) / (math.pi / 6))
                          for origin, heading, _ in self.abandoned_courses
                          if math.dist(origin[:2], position[:2]) < 30 and abs(origin[2] - position[2]) <= 3)
-            turn = abs(angle_delta(bearing, facing))
             wet = any(0 <= now - when < 90 and math.dist(origin[:2], position[:2]) < 12
                       and abs(origin[2] - position[2]) <= 3 and abs(angle_delta(bearing, heading)) < math.pi / 6
                       for origin, heading, when in self.water_encounters)
-            return (wet, failed >= 50, round(retracing + failed, 3), turn > math.pi / 2 + .01, turn)
+            return (wet, failed >= 50, round(retracing + failed, 3))
 
-        candidates = [facing + step * math.pi / 6 for step in range(-5, 7)]
+        # Revisited paths use the same small adjustment as ordinary recovery.
+        # Leave further obstacle handling to movement feedback, without a
+        # separate right-angle or reversal fallback.
+        candidates = [facing + side * math.pi / 6 for side in (-1, 1)]
         ranked = [(score(bearing), bearing) for bearing in candidates]
         self.course = self.forward_heading = min(ranked)[1]
         self.route_changes += 1
@@ -744,8 +746,9 @@ class WalkingPilot:
                            position[1] + math.cos(bearing) * 4)
                     reuse = sum(max(0., 4 - math.dist(end, p[:2]))
                                 for _, p, _ in self.journey if abs(p[2] - position[2]) <= 2.5)
-                    return (failed, reuse, abs(angle_delta(bearing, retreat)))
-                bearings = sorted((facing + i * math.pi / 4 for i in range(8)), key=score)
+                    return (failed, round(abs(angle_delta(bearing, facing)), 6),
+                            reuse, abs(angle_delta(bearing, retreat)))
+                bearings = sorted((facing + i * math.pi / 6 for i in range(12)), key=score)
                 self.water_escape = [TerrainProbe(position, h, now) for h in bearings]
             self.water_retreats.append((position, self.course, now))
             self.route_changes += 1
@@ -989,7 +992,20 @@ class WalkingPilot:
             self.episode = None
             self.phase = 'walking'
         detouring = abs(angle_delta(self.course, self.forward_heading)) > .05
+        large_return = abs(angle_delta(self.forward_heading, self.course)) > math.pi / 6 + 1e-6
+        if (not self.water_turn and detouring and large_return
+                and self.distance_since_recovery >= 3 and normal_speed):
+            # A working detour becomes the new course. Returning to stale
+            # intent after a wall or jump can otherwise demand a half-turn.
+            if self.history and self.history_session:
+                self.history.event('detour_adopted', dict(position=position, course=self.course,
+                    old_heading=self.forward_heading, facing=facing))
+            self.forward_heading = self.course
+            self.phase = 'walking'
+            self.wall_following = False
+            detouring = False
         if (not self.water_turn and detouring and (not self.wall_following or normal_speed)
+                and not large_return
                 and self.distance_since_recovery >= 3 and self.can_resume_forward(position, now)):
             self.wall_following = False
             self.course = self.forward_heading

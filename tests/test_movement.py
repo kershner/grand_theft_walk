@@ -129,8 +129,8 @@ class SlidingTests(unittest.TestCase):
                 ground=lambda x, y, z, now, **kw: (x, y, z),
                 corridor=lambda start, end, now, **kw: abs(start[0]) > 10)
             pilot = WalkingPilot(terrain)
-            original = sign * 2.28313944
             tangent = sign * math.pi / 2
+            original = tangent + sign * .4
             facing, x = original, 0.
             speeds, restored = [], False
             for frame in range(151):
@@ -345,19 +345,50 @@ class ExplorationTests(StateTestCase):
             self.assertTrue(pilot.replan_if_looping((0., 0., 0.), facing, 0))
             self.assertLessEqual(abs(angle_delta(pilot.course, facing)), math.pi / 2)
 
-    def test_confinement_changes_course_and_allows_reverse_when_forward_is_exhausted(self):
+    def test_confinement_keeps_small_turn_when_nearby_headings_are_exhausted(self):
         pilot = WalkingPilot(self.terrain)
         pilot.course = pilot.forward_heading = 0.
         for step in range(121):
             changed = pilot.replan_if_looping((0., 0., 0.), 0., step / 2)
         self.assertTrue(changed)
         self.assertGreater(abs(pilot.course), .1)
-        self.assertLessEqual(abs(pilot.course), math.pi / 2)
+        self.assertAlmostEqual(abs(pilot.course), math.pi / 6)
         pilot.abandoned_courses.extend(((0., 0., 0.), step * math.pi / 6, pilot.journey_time)
                                        for step in range(-3, 4))
         pilot.repeated_route = Mock(return_value=True)
         self.assertTrue(pilot.replan_if_looping((0., 0., 0.), 0., 61))
-        self.assertGreater(abs(angle_delta(pilot.course, 0.)), math.pi / 2)
+        self.assertAlmostEqual(abs(angle_delta(pilot.course, 0.)), math.pi / 6)
+
+    def test_route_novelty_does_not_force_a_large_turn(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.course = pilot.forward_heading = 0.
+        pilot.repeated_route = Mock(return_value=True)
+        # Dense history on the left used to outweigh the much smaller turn.
+        pilot.route_history.extend((0., (-4., 2., 0.), 0., None) for _ in range(100))
+        self.assertTrue(pilot.replan_if_looping((0., 0., 0.), 0., 0.))
+        self.assertAlmostEqual(abs(angle_delta(pilot.course, 0.)), math.pi / 6)
+
+    def test_detour_does_not_restore_old_heading_after_jump(self):
+        for facing in (.7402316312, -.7402316312):
+            pilot = WalkingPilot(self.terrain)
+            pilot.course = facing
+            pilot.forward_heading = math.copysign(2.9519926059, facing)
+            pilot.phase = 'detouring'
+            pilot.episode = RecoveryEpisode((0., 0., 0.), pilot.forward_heading, 0.)
+            pilot.can_resume_forward = Mock(return_value=True)
+            pilot.water_ahead = Mock(return_value=False)
+            # Reproduce landing with enough displacement to resume the old
+            # course, before a new ground-speed window has accumulated.
+            for frame in range(42):
+                distance = 4. + frame / 10
+                state = dict(position=dict(x=-math.sin(facing) * distance,
+                    y=math.cos(facing) * distance, z=0.), heading=facing,
+                    standing=True, in_air=False)
+                course, moving, _ = pilot.tick(state, frame / 10)
+                self.assertAlmostEqual(course, facing)
+                self.assertTrue(moving)
+            self.assertAlmostEqual(pilot.forward_heading, facing)
+            pilot.can_resume_forward.assert_not_called()
 
     def test_pending_terrain_keeps_walking_and_confirmed_water_turns_before_moving(self):
         pilot = WalkingPilot(self.terrain)
@@ -431,6 +462,18 @@ class ExplorationTests(StateTestCase):
                             step * 5. if kind == 'height' else 0.)
                 pilot.avoid_water(position, 0., step * (100 if kind == 'time' else 10))
             self.assertEqual(pilot.route_changes, 0, kind)
+
+    def test_shoreline_escape_prefers_small_dry_turn_over_unvisited_retreat(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.terrain.enabled = True
+        pilot.course = pilot.forward_heading = 0.
+        # The approach lies behind; the nearby dry exit has already been walked.
+        pilot.journey.extend((t, (0., float(t) - 12, 0.), float(t)) for t in range(13))
+        for now in (0., 10., 20.):
+            pilot.avoid_water((0., 0., 0.), 0., now)
+        pilot.corridor_clear = lambda probe, now, length: abs(angle_delta(probe.heading, 0.)) >= math.pi / 6 - 1e-6
+        pilot.dry_escape((0., 0., 0.), 20.)
+        self.assertAlmostEqual(abs(angle_delta(pilot.course, 0.)), math.pi / 6)
 
     def test_waiting_for_water_checks_does_not_freeze_confinement_timer(self):
         pilot = WalkingPilot(self.terrain)
@@ -897,13 +940,13 @@ class RecoveryTests(StateTestCase):
         self.assertAlmostEqual(movement.pilot.course, 1.5)
         self.assertTrue(movement.pilot.route_history)
 
-    def test_loop_escape_prefers_unused_ground_over_unchanged_facing(self):
+    def test_loop_escape_leaves_repeated_path_with_small_turn(self):
         pilot = WalkingPilot(self.terrain)
         pilot.course, pilot.forward_heading = 0., math.pi
         pilot.repeated_route = Mock(return_value=True)
         pilot.route_history.extend((i, (0., float(i), 0.), float(i), (0., 1.)) for i in range(1, 25))
         pilot.replan_if_looping((0., 0., 0.), 0., 0.)
-        self.assertGreater(abs(angle_delta(pilot.course, 0.)), math.pi / 4)
+        self.assertAlmostEqual(abs(angle_delta(pilot.course, 0.)), math.pi / 6)
 
     def test_circling_does_not_complete_an_episode_and_useful_motion_does(self):
         episode = RecoveryEpisode((0., 0., 0.), 0., 0.)
