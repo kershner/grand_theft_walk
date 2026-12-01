@@ -9,7 +9,7 @@ from tests.fixtures import StateTestCase
 from core.controller import JumpAction, Walking
 from core.files import NavigationHistory
 from core.navigation import Node, PedestrianGraph, RecoveryEpisode, WalkingSpeed, angle_delta
-from core.terrain import TerrainProbe, WalkingPilot
+from core.terrain import TerrainNavigator, TerrainProbe, WalkingPilot
 
 
 class SlidingTests(unittest.TestCase):
@@ -401,7 +401,7 @@ class ExplorationTests(StateTestCase):
         pilot.water_ahead.return_value = False
         self.assertTrue(pilot.tick(self.state, 2)[1])
 
-    def test_water_uses_the_same_gentle_right_turn_as_stall_recovery(self):
+    def test_water_keeps_gentle_turn_independent_of_random_stall_recovery(self):
         for facing in (0., 1., -2., math.pi):
             pilot = WalkingPilot(self.terrain)
             self.state['heading'] = self.state['camera_heading'] = facing
@@ -413,9 +413,36 @@ class ExplorationTests(StateTestCase):
             pilot.water_ahead = Mock(return_value=True)
             water_course, moving, _ = pilot.tick(self.state, 4)
             self.assertAlmostEqual(angle_delta(water_course, facing), -math.pi / 6)
-            self.assertAlmostEqual(angle_delta(water_course, stall_course), 0.)
+            self.assertAlmostEqual(abs(angle_delta(stall_course, facing)), math.pi / 6)
             self.assertFalse(moving)
             self.assertFalse(pilot.request_jump)
+
+    def test_recovery_randomizes_once_per_obstacle_and_keeps_side_across_retries(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.course = pilot.forward_heading = 0.
+        with patch('core.terrain.random.choice', side_effect=(-1, 1)) as choose:
+            for expected in (-1, 1):
+                pilot.episode = None
+                for now in (0., 4., 8., 20.):
+                    pilot.journey_time = now
+                    pilot.recover((0., 0., 0.), 0., now, 'blocked', can_jump=True)
+                    self.assertEqual(pilot.episode.side, expected)
+                    self.assertAlmostEqual(pilot.course, expected * math.pi / 6)
+            self.assertEqual(choose.call_count, 2)
+
+    def test_measured_wall_slide_overrides_random_recovery_side(self):
+        for side in (-1, 1):
+            pilot = WalkingPilot(self.terrain)
+            pilot.course = pilot.forward_heading = 0.
+            with patch('core.terrain.random.choice', return_value=-side) as choose:
+                pilot.recover((0., 0., 0.), 0., 0., 'blocked', can_jump=False)
+                pilot.walking_speed.travel_heading = side * .4
+                pilot.recover((0., 0., 0.), 0., 4., 'sliding', can_jump=False)
+                self.assertAlmostEqual(pilot.course, side * .4)
+                self.assertEqual(pilot.episode.side, side)
+                pilot.recover((0., 0., 0.), 0., 8., 'blocked', can_jump=False)
+                self.assertAlmostEqual(pilot.course, side * math.pi / 6)
+                choose.assert_called_once()
 
     def test_water_detour_retires_the_original_wet_course(self):
         pilot = WalkingPilot(self.terrain)
@@ -487,14 +514,13 @@ class ExplorationTests(StateTestCase):
         self.assertEqual(pilot.route_change_reason, 'confined for 60 seconds')
 
     def test_water_probe_discards_results_for_an_old_heading(self):
-        self.terrain.enabled = True
-        self.terrain.can_swim = False
-        self.terrain.water = SimpleNamespace(level=Mock(return_value=0.))
-        self.terrain.sensor.ray.return_value = None
-        pilot = WalkingPilot(self.terrain)
+        sensor = Mock(enabled=True)
+        sensor.ray.return_value = None
+        terrain = TerrainNavigator(sensor, water=SimpleNamespace(level=Mock(return_value=0.)))
+        pilot = WalkingPilot(terrain)
         pilot.water_ahead((0., 0., 2.), 0., 0.)
         pilot.water_ahead((0., 0., 2.), math.pi / 2, .1)
-        origin = self.terrain.sensor.ray.call_args.args[0]
+        origin = sensor.ray.call_args.args[0]
         self.assertAlmostEqual(origin[0], -4.)
         self.assertAlmostEqual(origin[1], 0.)
 
@@ -1008,7 +1034,7 @@ class RecoveryTests(StateTestCase):
 
     def test_shoreline_corner_retires_wet_heading_and_escapes_on_dry_ground(self):
         pilot = WalkingPilot(self.terrain)
-        pilot.water_ahead = lambda p, h, now: p[0] - math.sin(h) * 4 >= 6 or p[1] + math.cos(h) * 4 >= 6
+        pilot.water_ahead = lambda p, h, now, **kw: p[0] - math.sin(h) * 4 >= 6 or p[1] + math.cos(h) * 4 >= 6
         x = y = 3.
         facing = 0.
         for frame in range(601):

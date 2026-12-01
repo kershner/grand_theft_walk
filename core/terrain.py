@@ -6,6 +6,7 @@ unknown; walking feedback handles obstacles while probes identify hazards.
 
 import logging
 import math
+import random
 import sqlite3
 import struct
 import time
@@ -614,7 +615,26 @@ class WalkingPilot:
 
         return min((facing + step * math.pi / 6 for step in range(-5, 7)), key=score)
 
-    def water_ahead(self, position, facing, now):
+    def water_at_ground(self, hit, level, probe, now, check_ceiling):
+        if hit is None:
+            return None
+        if hit is False or hit[2]:
+            return True
+        x, y, floor_z = hit[0]
+        if level is None or floor_z > level + .15:
+            return False
+        if not check_ceiling or probe.position[2] > level - 2:
+            return True
+        # A dry walker can pass below a wet grid cell if the floor ahead is
+        # covered by a ceiling entirely below the water plane.
+        ceiling_top = min(floor_z + 9, level - .15)
+        if ceiling_top <= floor_z + 2:
+            return True
+        ceiling = self.terrain.sample_ray((x, y, ceiling_top), (x, y, floor_z + 2),
+                                          0, now, probe.samples)
+        return None if ceiling is None else ceiling is False or abs(ceiling[1][2]) < .65
+
+    def water_ahead(self, position, facing, now, *, dry_footing=False):
         if getattr(self.terrain, 'can_swim', False):
             self.water_status = 'not required'
             return False
@@ -629,34 +649,47 @@ class WalkingPilot:
             if now < self.water_check_at:
                 return None
             self.water_probe = TerrainProbe(position, facing, now)
-        origin, bearing = self.water_probe.position, self.water_probe.heading
+        probe = self.water_probe
+        origin, bearing = probe.position, probe.heading
+        dx, dy = -math.sin(bearing), math.cos(bearing)
         cautious = getattr(self.terrain, 'cautious_water', False)
+        check_ceiling = cautious and dry_footing
         distances = (2, 4, 6, 8) if cautious else (4,)
-        clearance = .6 if cautious else .15
         hazard = False
         reference, previous_length = origin[2], 0
         # Check intermediate support too: a dry bank beyond a narrow channel
         # must not hide the water between it and the player. Vertical probes
         # follow descending ground instead of assuming the current elevation.
         for length in distances:
-            x, y = origin[0] - math.sin(bearing) * length, origin[1] + math.cos(bearing) * length
+            x, y = origin[0] + dx * length, origin[1] + dy * length
             level = water.level(x, y)
             if level is None:
                 continue
             rise = (length - previous_length) * .65
-            if length not in self.water_probe.samples:
-                # Include reachable uphill ground, rather than starting the
-                # ray inside a bank and mistaking the missed surface for water.
-                hit = self.terrain.sensor.ray((x, y, reference + 1 + rise),
-                    (x, y, min(reference - 2, level - 1)), 2, now)
-                if hit is not None:
-                    self.water_probe.samples[length] = hit
-            hit = self.water_probe.samples.get(length)
-            if hit is None:
+            top = reference + rise
+            bottom = (x, y, min(reference - 2, level - 1))
+            # Keep the first ray below overhead surfaces. If it starts under
+            # a steep bank, look for a dry connection to the last ground hit.
+            hit = self.terrain.sample_ray((x, y, top), bottom, 2, now, probe.samples)
+            if hit is False and previous_length:
+                half_step = (length - previous_length) / 2
+                middle = previous_length + half_step
+                mid_x, mid_y = origin[0] + dx * middle, origin[1] + dy * middle
+                mid_level = water.level(mid_x, mid_y)
+                mid_bottom = reference - 2 if mid_level is None else min(reference - 2, mid_level - 1)
+                support = self.terrain.sample_ray((mid_x, mid_y, reference + half_step),
+                    (mid_x, mid_y, mid_bottom), 2, now, probe.samples)
+                mid_water = self.water_at_ground(support, mid_level, probe, now, check_ceiling)
+                if mid_water is None:
+                    hit = None
+                elif not mid_water and support[0][2] + half_step > top:
+                    hit = self.terrain.sample_ray((x, y, support[0][2] + half_step),
+                        (x, y, top), 2, now, probe.samples)
+            wet = self.water_at_ground(hit, level, probe, now, check_ceiling)
+            if wet is None:
                 self.water_status = 'pending'
                 return None
-            if (hit is False or hit[2] or hit[0][2] <= level + clearance
-                    or hit[0][2] > reference + rise):
+            if wet:
                 hazard = True
                 break
             reference, previous_length = hit[0][2], length
@@ -666,7 +699,7 @@ class WalkingPilot:
         return hazard
 
     def recovery_course(self, facing, travel_heading=None):
-        side = self.episode.side if self.episode else -1
+        side = self.episode.side if self.episode and self.episode.side is not None else -1
         return travel_heading if travel_heading is not None else facing + side * math.pi / 6
 
     def corridor_clear(self, probe, now, length):
@@ -872,9 +905,12 @@ class WalkingPilot:
         self.request_jump = False
         if self.episode is None:
             self.episode = RecoveryEpisode(position, self.forward_heading, self.journey_time)
-            if event == 'sliding' and self.walking_speed.travel_heading is not None:
-                self.episode.side = 1 if angle_delta(self.walking_speed.travel_heading, facing) > 0 else -1
         episode = self.episode
+        if event == 'sliding' and self.walking_speed.travel_heading is not None:
+            episode.side = 1 if angle_delta(self.walking_speed.travel_heading, facing) > 0 else -1
+        elif episode.side is None:
+            # Choose once for this obstacle, not again on every retry or jump.
+            episode.side = random.choice((-1, 1))
         sliding = event == 'sliding'
         if episode.cycle_at is not None and self.journey_time - episode.cycle_at >= 12:
             self.reset_recovery_cycle()
@@ -897,7 +933,7 @@ class WalkingPilot:
         if self.history and self.history_session:
             self.history.event('stall_recovery' if event == 'blocked' else 'wall_sliding' if sliding else 'slow_movement',
                 dict(position=position, action='jump' if self.request_jump else 'turn',
-                     attempt=self.attempts, course=self.course, forward_heading=self.forward_heading,
+                     attempt=self.attempts, side=episode.side, course=self.course, forward_heading=self.forward_heading,
                      travel_heading=self.walking_speed.travel_heading, speed=self.walking_speed.speed))
         self.walking_speed.pause()
         self.turns += int(not self.request_jump)
@@ -978,7 +1014,7 @@ class WalkingPilot:
         if self.water_escape:
             self.dry_escape(position, now)
         water_aligned = abs(angle_delta(self.course, facing)) <= .2
-        water = (self.water_ahead(position, facing, now)
+        water = (self.water_ahead(position, facing, now, dry_footing=not state.get('in_water'))
                  if not self.water_escape and (not self.water_turn or water_aligned) else None)
         if water:
             self.water_turn = True

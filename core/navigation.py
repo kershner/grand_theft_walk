@@ -277,7 +277,7 @@ class RecoveryEpisode:
     heading: float
     started: float
     attempts: int = 0
-    side: int = -1
+    side: int = None
     healthy_since: float = None
     cycle_at: float = None
 
@@ -388,12 +388,19 @@ class PedestrianGraph:
 class WaterMap:
     """Water surface facts, including III's lack of native water-hit flags."""
 
+    GRID_SIZE = 128
+    GRID_OFFSET = 4 + 48 * (4 + 16) + 64**2  # Count, heights, rectangles, coarse grid.
+    DRY_CELL = 0x80
+
     def __init__(self, sensor):
         self.sensor = sensor
         self.areas = []
+        self.grid = self.grid_levels = None
         try:
-            path = Path(sensor.mem.exe).parent / 'data/water.dat'
-            for line in path.read_text(encoding='ascii').splitlines():
+            data_dir = Path(sensor.mem.exe).parent / 'data'
+            if sensor.mem.profile.id == 'gta_iii':
+                self._load_grid(data_dir / 'waterpro.dat')
+            for line in (data_dir / 'water.dat').read_text(encoding='ascii').splitlines():
                 fields = line.split(';')[0].strip().replace(',', ' ').split()
                 if not fields or fields[0] in ('*', 'processed'):
                     continue
@@ -417,7 +424,31 @@ class WaterMap:
             self.areas = []
             logger.warning('Water boundaries unavailable: %s', error)
 
+    def _load_grid(self, path):
+        try:
+            data = path.read_bytes()
+            if len(data) != self.GRID_OFFSET + self.GRID_SIZE**2:
+                raise ValueError('Invalid water grid size')
+            count, = struct.unpack_from('<I', data)
+            if not 0 < count <= 48:
+                raise ValueError('Invalid water grid level count')
+            levels = struct.unpack_from(f'<{count}f', data, 4)
+            grid = data[self.GRID_OFFSET:]
+            if not all(map(math.isfinite, levels)) or any(index >= count and index != self.DRY_CELL for index in grid):
+                raise ValueError('Invalid water grid levels')
+            self.grid, self.grid_levels = grid, levels
+        except (OSError, ValueError) as error:
+            logger.warning('GTA III water grid unavailable, using water boundaries: %s', error)
+
     def level(self, x, y):
+        if self.grid is not None:
+            # The compiled grid excludes inland cells, including dry tunnels
+            # inside the broader rectangles in water.dat.
+            cell_x = math.floor((x + 2048) / 32)
+            cell_y = math.floor((y + 2048) / 32)
+            if 0 <= cell_x < self.GRID_SIZE and 0 <= cell_y < self.GRID_SIZE:
+                index = self.grid[cell_x * self.GRID_SIZE + cell_y]
+                return None if index == self.DRY_CELL else self.grid_levels[index]
         levels = []
         for z, polygon in self.areas:
             inside = False

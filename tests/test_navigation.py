@@ -6,6 +6,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from core.exploration import ExploreNavigator
 
@@ -13,6 +14,7 @@ from core.navigation import (
     Node,
     PedestrianGraph,
     SmoothTurn,
+    WaterMap,
     angle_delta,
     heading_to,
     read_area,
@@ -31,6 +33,34 @@ def graph_fixture():
             for i, position in enumerate(positions)
         ]
     )
+
+
+class WaterMapTests(unittest.TestCase):
+    def test_gta_iii_compiled_grid_distinguishes_tunnel_from_shoreline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder) / 'data'
+            data.mkdir()
+            (data / 'water.dat').write_text('0,-689,-989,-481,-66\n', encoding='ascii')
+            blob = bytearray(21444)
+            struct.pack_into('<If', blob, 0, 1, 0.)
+            blob[5060:] = b'\x80' * (128 * 128)
+            blob[5060 + 48 * 128 + 45] = 0  # Shoreline at (-508, -578).
+            path = data / 'waterpro.dat'
+            path.write_bytes(blob)
+            profile = SimpleNamespace(id='gta_iii')
+            sensor = SimpleNamespace(mem=SimpleNamespace(exe=data.parent / 'gta3.exe', profile=profile))
+
+            water = WaterMap(sensor)
+            self.assertIsNone(water.level(-675., -633.))
+            self.assertEqual(water.level(-508., -578.), 0.)
+
+            profile.id = 'vice_city'
+            self.assertEqual(WaterMap(sensor).level(-675., -633.), 0.)
+            profile.id = 'gta_iii'
+            path.write_bytes(b'\x00')
+            with self.assertLogs('core.navigation', level='WARNING'):
+                fallback = WaterMap(sensor)
+            self.assertEqual(fallback.level(-675., -633.), 0.)
 
 
 class GraphTests(StateTestCase):

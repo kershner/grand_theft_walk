@@ -82,21 +82,27 @@ if __name__ == '__main__':
 
 
 class ProbeTests(unittest.TestCase):
-    def shoreline_pilot(self, ray):
+    def shoreline_pilot(self, ray, *, level=0., cautious=True):
         terrain = TerrainNavigator(SimpleNamespace(enabled=True, ray=ray),
-            water=SimpleNamespace(level=lambda x, y: 0.), cautious_water=True)
+            water=SimpleNamespace(level=lambda x, y: level), cautious_water=cautious)
         return WalkingPilot(terrain)
 
     def test_downhill_water_is_detected_eight_metres_away(self):
         ray = Mock(side_effect=lambda start, end, flags, now:
-            ((start[0], start[1], 4. - start[1] * .45), (0., 0., 1.), False))
+            ((start[0], start[1], 4. - start[1] * .52), (0., 0., 1.), False))
         pilot = self.shoreline_pilot(ray)
         self.assertTrue(pilot.water_ahead((0., 0., 4.), 0., 0.))
         self.assertEqual([call.args[0][1] for call in ray.call_args_list], [2, 4, 6, 8])
 
-    def test_near_water_ground_triggers_before_it_is_submerged(self):
-        pilot = self.shoreline_pilot(Mock(return_value=((0., 0., .5), (0., 0., 1.), False)))
-        self.assertTrue(pilot.water_ahead((0., 0., 2.), 0., 0.))
+    def test_dry_slope_stays_walkable_close_to_the_waterline(self):
+        heights = {2: 2.02, 4: 1.57, 6: 1.10, 8: .52}
+        for last_height, hazard in ((.52, False), (.10, True)):
+            with self.subTest(last_height=last_height):
+                heights[8] = last_height
+                ray = Mock(side_effect=lambda start, end, flags, now:
+                    ((start[0], start[1], heights[start[1]]), (0., 0., 1.), False))
+                pilot = self.shoreline_pilot(ray)
+                self.assertIs(pilot.water_ahead((0., 0., 3.43), 0., 0.), hazard)
 
     def test_water_probe_sees_dry_uphill_bank_above_player_height(self):
         def ray(start, end, flags, now):
@@ -105,11 +111,40 @@ class ProbeTests(unittest.TestCase):
         pilot = self.shoreline_pilot(Mock(side_effect=ray))
         self.assertFalse(pilot.water_ahead((0., 0., 2.), 0., 0.))
 
+    def test_steep_dry_bank_requires_dry_support_before_the_higher_surface(self):
+        heights = {2: 11.049, 4: 11.021, 6: 10.980, 8: 12.557}
+        for midpoint, hazard in ((11.611, False), (-.5, True), (None, True)):
+            with self.subTest(midpoint=midpoint):
+                heights[7] = midpoint
+
+                def ray(start, end, flags, now):
+                    height = heights[start[1]]
+                    if height is None or not end[2] <= height <= start[2]:
+                        return False
+                    return ((start[0], start[1], height), (0., 0., 1.), False)
+
+                pilot = self.shoreline_pilot(ray)
+                self.assertIs(pilot.water_ahead((0., 0., 12.094), 0., 0.), hazard)
+
     def test_raised_water_probe_does_not_accept_unreachable_overhead_surface(self):
         def ray(start, end, flags, now):
-            return ((start[0], start[1], start[2] - .1), (0., 0., 1.), False)
+            deck = 4.
+            return ((start[0], start[1], deck), (0., 0., 1.), False) if start[2] >= deck else False
         pilot = self.shoreline_pilot(Mock(side_effect=ray))
         self.assertTrue(pilot.water_ahead((0., 0., 2.), 0., 0.))
+
+    def test_overhead_deck_does_not_hide_reachable_dry_ground(self):
+        cases = (
+            ('gta_iii', True, 0., 18.89, 8, 17.85, 19.68),
+            ('vice_city', False, 6., 12.25, 4, 11.21, 15.71),
+        )
+        for game, cautious, level, player_z, distance, ground, deck in cases:
+            with self.subTest(game=game):
+                def ray(start, end, flags, now):
+                    height = deck if start[1] == distance and start[2] >= deck else ground
+                    return ((start[0], start[1], height), (0., 0., 1.), False)
+                pilot = self.shoreline_pilot(ray, level=level, cautious=cautious)
+                self.assertFalse(pilot.water_ahead((0., 0., player_z), 0., 0.))
 
     def test_slope_probes_do_not_see_water_through_an_overhead_deck(self):
         def ray(start, end, flags, now):
@@ -119,6 +154,21 @@ class ProbeTests(unittest.TestCase):
             return ((start[0], start[1], height), (0., 0., 1.), False)
         pilot = self.shoreline_pilot(Mock(side_effect=ray))
         self.assertTrue(pilot.water_ahead((0., 0., 2.5), 0., 0.))
+
+    def test_dry_tunnel_below_mapped_water_requires_a_ceiling_along_the_route(self):
+        cases = ((True, None, False), (True, 6, True), (False, None, True))
+        for dry_footing, opening, hazard in cases:
+            with self.subTest(dry_footing=dry_footing, opening=opening):
+                def ray(start, end, flags, now):
+                    x, distance, top = start
+                    floor = -25.23 + distance * .15
+                    if not flags & 2 and distance == opening:
+                        return False
+                    z = floor if flags & 2 else floor + 6.
+                    return ((x, distance, z), (0., 0., 1.), False) if end[2] <= z <= top else False
+
+                pilot = self.shoreline_pilot(ray)
+                self.assertIs(pilot.water_ahead((0., 0., -24.19), 0., 0., dry_footing=dry_footing), hazard)
 
     def test_one_pending_escape_direction_does_not_hide_a_verified_exit(self):
         import math
@@ -313,3 +363,4 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(pilot.report()['water_sensing'], 'unavailable')
         terrain.can_swim = True
         self.assertIs(pilot.water_ahead((0., 0., 0.), 0., 0.), False)
+        terrain.sensor.ray.assert_not_called()

@@ -228,7 +228,8 @@ class Walking:
         facing = state.get('camera_heading')
         facing = state['heading'] if facing is None else facing
         bearing = facing + math.pi if action.phase == 'back' else facing
-        hazard = self.pilot.water_ahead(position, bearing, now) if not airborne else False
+        hazard = (self.pilot.water_ahead(position, bearing, now,
+                  dry_footing=not state.get('in_water')) if not airborne else False)
         if hazard is True:
             self.finish_jump(state, now)
             self.pilot.avoid_water(position, bearing, now)
@@ -280,7 +281,7 @@ class Walking:
         if (now - started >= 3 or math.dist(position[:2], origin[:2]) >= 2
                 or state.get('in_air') or not state.get('standing', True)
                 or state.get('in_water')
-                or self.pilot.water_ahead(position, facing + math.pi, now) is True):
+                or self.pilot.water_ahead(position, facing + math.pi, now, dry_footing=True) is True):
             self.turn_backoff = None
             self.pilot.reset_recovery_cycle()
             self.keys.release()
