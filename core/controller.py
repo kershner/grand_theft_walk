@@ -44,6 +44,7 @@ class JumpAction:
     origin: tuple = None
     request_id: str = None
     grounded_since: float = None
+    recovery: bool = False
 
 
 class Walking:
@@ -164,7 +165,8 @@ class Walking:
 
     def finish_jump(self, state, now):
         """Landing breaks ground connections, but preserves the recovery episode."""
-        if self.jump_action and self.jump_action.phase in ('settling', 'grace'):
+        if (self.jump_action and not self.jump_action.recovery
+                and self.jump_action.phase in ('settling', 'grace')):
             self.pilot.reset_recovery_cycle()
         self.jump_action = self.recovery_jump_request = None
         self.navigator.break_connection()
@@ -369,7 +371,7 @@ class Walking:
             can_jump=self.jump_supported and jumps_here < JUMP_LIMIT_PER_FIVE_MINUTES,
             commanded=self.commanded)
         if self.pilot.request_jump:
-            self.jump_action = JumpAction('back', now, position)
+            self.jump_action = JumpAction('back', now, position, recovery=True)
             return self.jump_motion(state, now)
         if self.pilot.stalls > previous_stalls and self.pilot.attempts == 3 and not in_water:
             self.turn_backoff = (now, position)

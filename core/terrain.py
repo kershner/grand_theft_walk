@@ -901,7 +901,7 @@ class WalkingPilot:
             self.episode.cycle_at = None
 
     def recover(self, position, facing, now, event, can_jump):
-        """Repeat short turn, jump, then back up and turn if still blocked."""
+        """Repeat back up and jump, short turn, then back up and turn if still blocked."""
         self.request_jump = False
         if self.episode is None:
             self.episode = RecoveryEpisode(position, self.forward_heading, self.journey_time)
@@ -927,7 +927,7 @@ class WalkingPilot:
         self.phase = 'detouring'
         if sliding or abs(angle_delta(self.course, self.forward_heading)) < .35:
             self.blocked_forward_position = position
-        self.request_jump = event == 'blocked' and can_jump and episode.attempts == 2
+        self.request_jump = event == 'blocked' and can_jump and episode.attempts == 1
         self.course = (self.course if self.request_jump else
                        self.recovery_course(facing, self.walking_speed.travel_heading if sliding else None))
         if self.history and self.history_session:
@@ -992,7 +992,7 @@ class WalkingPilot:
             wall_following=self.wall_following)
         # Alignment releases forward input, so the commanded-motion detector
         # cannot see a player wedged against garage geometry. Give ordinary
-        # turns six seconds, then use the same turn/jump/back-up recovery as a
+        # turns six seconds, then use the same recovery cycle as a
         # walking stall. Heading changes alone are not physical progress.
         if not aligned and monitoring:
             previous = self.alignment_stall

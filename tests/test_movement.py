@@ -423,11 +423,12 @@ class ExplorationTests(StateTestCase):
         with patch('core.terrain.random.choice', side_effect=(-1, 1)) as choose:
             for expected in (-1, 1):
                 pilot.episode = None
+                pilot.course = 0.
                 for now in (0., 4., 8., 20.):
                     pilot.journey_time = now
                     pilot.recover((0., 0., 0.), 0., now, 'blocked', can_jump=True)
                     self.assertEqual(pilot.episode.side, expected)
-                    self.assertAlmostEqual(pilot.course, expected * math.pi / 6)
+                    self.assertAlmostEqual(pilot.course, 0. if now == 0. else expected * math.pi / 6)
             self.assertEqual(choose.call_count, 2)
 
     def test_measured_wall_slide_overrides_random_recovery_side(self):
@@ -632,12 +633,12 @@ class RecoveryTests(StateTestCase):
         self.assertEqual(pilot.forward_heading, math.pi / 2)
         self.assertIsNone(pilot.water_escape)
         pilot.can_resume_forward.assert_not_called()
-        # A later real obstacle must still enter ordinary turn recovery.
+        # A later real obstacle must still enter the ordinary recovery cycle.
         for frame in range(4, 39):
             self.tick(movement, frame / 10)
         self.assertEqual(pilot.attempts, 1)
         self.assertEqual(pilot.phase, 'detouring')
-        self.assertIsNone(movement.jump_action)
+        self.assertEqual(movement.jump_action.phase, 'back')
         phases = set()
         backed_up = False
         for frame in range(39, 601):
@@ -688,7 +689,7 @@ class RecoveryTests(StateTestCase):
         self.assertEqual(movement.pilot.stalls, 0, mode)
         self.state['heading'] = self.state['camera_heading'] = 0.
 
-    def test_stationary_alignment_repeats_short_turn_jump_and_back_up_cycle(self):
+    def test_stationary_alignment_repeats_jump_short_turn_and_back_up_cycle(self):
         mode = 'explore'
         movement = self.movement(mode)
         movement.jump_supported = True
@@ -703,6 +704,11 @@ class RecoveryTests(StateTestCase):
             phases.add(movement.jump_action.phase if movement.jump_action else pilot.phase)
             if pilot.attempts and (not attempts or attempts[-1] != pilot.attempts):
                 attempts.append(pilot.attempts)
+                if pilot.attempts == 1 and len(movement.jump_sites) < 5:
+                    self.assertEqual(movement.jump_action.phase, 'back')
+                elif pilot.attempts == 2:
+                    self.assertIsNone(movement.jump_action)
+                    self.assertIsNone(movement.turn_backoff)
             if movement.turn_backoff is not None:
                 backed_up = True
                 self.assertEqual(pilot.attempts, 3, mode)
@@ -755,12 +761,13 @@ class RecoveryTests(StateTestCase):
             self.assertFalse(pilot.request_jump)
         self.assertIsNone(pilot.episode)
         self.assertEqual(pilot.attempts, 0)
-        # A new obstruction starts again with a turn, rather than resuming at
-        # the previous episode's back-up-and-turn severity.
+        # A new obstruction starts again with a jump.
         for frame in range(131, 163):
             pilot.tick(self.state, frame / 10, can_jump=True)
+            if pilot.stalls:
+                break
         self.assertEqual(pilot.attempts, 1)
-        self.assertFalse(pilot.request_jump)
+        self.assertTrue(pilot.request_jump)
 
     def test_slow_feedback_cannot_skip_jump_and_retry_keeps_turns_short(self):
         pilot = WalkingPilot(self.terrain)
@@ -774,13 +781,14 @@ class RecoveryTests(StateTestCase):
             else:
                 self.assertAlmostEqual(abs(angle_delta(pilot.course, facing)), math.pi / 6)
             facing = pilot.course
-        self.assertEqual(jumps, [3, 6])
+        self.assertEqual(jumps, [2, 5])
         self.assertFalse(pilot.loop_respawn)
 
-    def test_wall_alignment_after_short_turn_does_not_consume_recovery_step(self):
+    def test_wall_alignment_after_jump_does_not_consume_recovery_step(self):
         pilot = WalkingPilot(self.terrain)
         pilot.course = pilot.forward_heading = 0.
         pilot.recover((0., 0., 0.), 0., 0., 'blocked', can_jump=True)
+        self.assertTrue(pilot.request_jump)
         episode = pilot.episode
         pilot.walking_speed.travel_heading = -.8
         pilot.journey_time = 4.
@@ -795,7 +803,7 @@ class RecoveryTests(StateTestCase):
         pilot.journey_time = 8.
         pilot.recover((0., 1., 0.), -.8, 8., 'blocked', can_jump=True)
         self.assertEqual(pilot.attempts, 2)
-        self.assertTrue(pilot.request_jump)
+        self.assertFalse(pilot.request_jump)
 
     def test_old_episode_does_not_turn_wall_alignment_into_a_failed_route(self):
         pilot = WalkingPilot(self.terrain)
@@ -904,6 +912,21 @@ class RecoveryTests(StateTestCase):
         self.assertIs(movement.pilot.episode, episode)
         self.assertEqual(movement.pilot.stalls, 0)
         self.assertEqual(episode.attempts, 0)
+
+    def test_recovery_jump_landing_allows_short_turn_on_next_stall(self):
+        movement = self.movement()
+        movement.jump_supported = True
+        pilot = movement.pilot
+        pilot.course = pilot.forward_heading = 0.
+        pilot.recover((0., 0., 0.), 0., 0., 'blocked', can_jump=True)
+        movement.jump_action = JumpAction('grace', 0., (0., 0., 0.), recovery=True)
+        for frame in range(31, 81):
+            self.tick(movement, frame / 10)
+            if pilot.stalls == 2:
+                break
+        self.assertEqual(pilot.attempts, 2)
+        self.assertIsNone(movement.jump_action)
+        self.assertAlmostEqual(abs(pilot.course), math.pi / 6)
 
     def test_stationary_unsupported_state_becomes_remembered_terrain(self):
         mode = 'explore'
