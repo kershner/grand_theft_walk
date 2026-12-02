@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from games.vice_city import game as vc
 from games.vice_city.game import ACTIVE, CAPABILITIES, CONTROL_ACTIONS, COUNTS, FirstPersonCamera, Game, JUMP_SPEED, OBJECT_POOL, OBJECT_SIZE, PATHS, PED_POOL, PED_ZOOM_INDICATOR, PLAYER_INFO, RuntimeChanges, apply_protection, bind_walk_key
 from tests.fixtures import MemoryFixture
 
@@ -139,15 +140,51 @@ class WorldTests(unittest.TestCase):
         self.assertEqual(self.mem.unpack(CONTROL_ACTIONS + 16 * 32, "2I"), (ord("W"), 1))
 
 
+class VehicleRenderingTests(unittest.TestCase):
+    def setUp(self):
+        self.mem = MemoryFixture()
+        for address, opcode, old, _ in vc.VEHICLE_RENDER_PATCHES:
+            self.mem.write(address, opcode + struct.pack("<I", old))
+        self.mem.write(vc.VEHICLE_FADE_IN, b"\x83\xc0\x10")
+        self.mem.write(0x68AC70, struct.pack("<f", 125))
+        self.mem.write(0x69A1DC, struct.pack("<f", 90))
+
+    def test_native_traffic_patch_is_idempotent(self):
+        vc.fix_vehicle_pop_in(self.mem)
+        for address, opcode, _, new in vc.VEHICLE_RENDER_PATCHES:
+            self.assertEqual(self.mem.read(address, 6), opcode + struct.pack("<I", new))
+        self.assertEqual(self.mem.read(vc.VEHICLE_FADE_IN, 3), b"\x83\xc0\x08")
+        with patch.object(self.mem, "write_code") as write_code:
+            vc.fix_vehicle_pop_in(self.mem)
+            write_code.assert_not_called()
+
+    def test_unknown_instruction_or_constant_prevents_all_writes(self):
+        for address in (vc.VEHICLE_FADE_IN, 0x68AC70):
+            with self.subTest(address=address):
+                old = self.mem.read(address, 1)
+                self.mem.write(address, bytes([old[0] ^ 0xFF]))
+                before = dict(self.mem.data)
+                with self.assertRaisesRegex(RuntimeError, "Unexpected Vice City vehicle"):
+                    vc.fix_vehicle_pop_in(self.mem)
+                self.assertEqual(self.mem.data, before)
+                self.mem.write(address, old)
+
+
 class CameraTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         path = Path(folder.name) / "FirstPerson.asi"
         path.write_bytes(b"verified camera fixture")
-        self.module = {"base": 0x20000000, "size": ACTIVE + 1, "path": path}
+        self.module = {"base": 0x20000000, "size": 0x1DA000, "path": path}
         self.mem = MemoryFixture()
         self.mem.module = Mock(return_value=self.module)
+        base = self.module["base"]
+        self.clip_load = base + vc.ON_FOOT_NEAR_CLIP_LOAD
+        self.clip_constant = base + vc.ON_FOOT_NEAR_CLIP_CONSTANT
+        self.clip_opcode = b"\xf3\x0f\x10\x05"
+        self.mem.write(self.clip_load, self.clip_opcode + struct.pack("<I", base + vc.ON_FOOT_NEAR_CLIP_SETTING))
+        self.mem.write(self.clip_constant, struct.pack("<f", 0.3))
         self.mem.write(PED_ZOOM_INDICATOR, struct.pack("<f", 2))
         self.state = dict(ready=True, foreground=True, paused=False,
                           controls_disabled=False, in_vehicle=False, cutscene=False,
@@ -164,6 +201,28 @@ class CameraTests(unittest.TestCase):
     def selector(self):
         return self.mem.unpack(PED_ZOOM_INDICATOR, "f")[0]
 
+    def test_attach_redirects_only_the_on_foot_load_and_can_repeat(self):
+        self.state["ready"] = False
+        with patch.object(self.mem, "write_code", wraps=self.mem.write_code) as write_code:
+            self.assertFalse(self.camera.apply(True))
+            self.assertIsNone(self.camera.error)
+            patched_operand = struct.pack("<I", self.clip_constant)
+            write_code.assert_called_once_with(self.clip_load + 4, patched_operand)
+            self.assertEqual(self.mem.read(self.clip_load, 8), self.clip_opcode + patched_operand)
+            self.assertFalse(FirstPersonCamera(self.mem).apply(True))
+            write_code.assert_called_once()
+
+    def test_unknown_clip_instruction_or_constant_is_rejected_before_camera_writes(self):
+        for address in (self.clip_load, self.clip_load + 4, self.clip_constant):
+            with self.subTest(address=address):
+                original = self.mem.read(address, 1)
+                self.mem.write(address, bytes([original[0] ^ 0xFF]))
+                before = dict(self.mem.data)
+                self.assertFalse(self.camera.apply(True))
+                self.assertIn("near clip", self.camera.error)
+                self.assertEqual(self.mem.data, before)
+                self.mem.write(address, original)
+
 
     def test_initial_first_person_can_switch_to_third_and_restore(self):
         self.mem.write(PED_ZOOM_INDICATOR, struct.pack("<f", 3))
@@ -178,7 +237,7 @@ class CameraTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.mem.module.return_value = None if change == "missing" else self.module
                 self.module["path"].write_bytes(b"wrong" if change == "hash" else b"verified camera fixture")
-                self.module["size"] = ACTIVE if change == "size" else ACTIVE + 1
+                self.module["size"] = vc.ON_FOOT_NEAR_CLIP_SETTING + 3 if change == "size" else 0x1DA000
                 self.mem.write(self.module["base"] + ACTIVE, bytes([2 if change == "flag" else 0]))
                 before = dict(self.mem.data)
                 self.assertFalse(self.camera.apply(True))

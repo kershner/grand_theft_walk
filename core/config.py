@@ -73,10 +73,11 @@ def twitch_settings(params):
 
 
 class BroadcastSchedule:
-    """A continuous queue of whole broadcasts; downtime shifts the cycle."""
+    """Persist the game rotation and progress through a daily broadcast."""
 
-    LIVE_SECONDS = BREAK_SECONDS = 7200
-    DEFAULT_POSTER_MINUTES = 5
+    LIVE_SECONDS = 7200
+    BLOCKS_PER_DAY = 7
+    DEFAULT_POSTER_MINUTES = 3
     ZONE = ZoneInfo('America/New_York')
 
     def __init__(self, params, mode='prod', game=None, now=None, path=None, *, resume_live=False):
@@ -98,22 +99,27 @@ class BroadcastSchedule:
                          'deadline': now, 'slot_id': uuid.uuid4().hex}
         if game is not None and game != self.data['game']:
             self.data.update(game=game, slot_id=uuid.uuid4().hex)
-        if self.data['phase'] == 'live':
-            self.data['next_start_at'] = self.data['deadline'] + self.BREAK_SECONDS
-        elif self.data['phase'] == 'ending':
-            self.data['next_start_at'] = self.data.get(
-                'session_ended_at', self.data['deadline'] - self.poster_seconds) + self.BREAK_SECONDS
-        # No partially completed broadcasts survive an app restart.
+        if 'blocks_completed' not in self.data:
+            # Old records scheduled a separate stream for each game.
+            self.data['blocks_completed'] = 0
+            if self.data['phase'] == 'ending' and self.data.get('final_stream'):
+                self.data['blocks_completed'] = self.BLOCKS_PER_DAY - 1
+            if self.data['phase'] in ('break', 'overnight'):
+                self.data['deadline'] = now
         if resume_live and self.data['phase'] in ('live', 'starting', 'ending'):
             self.data.setdefault('broadcast_started_at', self.data.get('started_at', now))
-            if self.data['phase'] != 'starting':
-                self.set_next_start(self.data['next_start_at'])
+            if self.data['phase'] == 'ending' and not self.is_final_block:
+                self.advance(self.data.get('session_ended_at', now))
+            elif self.data['phase'] != 'starting':
+                end = self.data['deadline'] if self.data['phase'] == 'live' else self.data['deadline'] - self.poster_seconds
+                self.set_next_start(end)
             self.save()
         elif self.data['phase'] in ('live', 'preparing', 'starting', 'ending'):
-            self.interrupt(now, 'Retrying the interrupted broadcast in full', wait=False)
+            if self.data['phase'] == 'ending' and self.is_final_block:
+                self.finish(now)
+            else:
+                self.interrupt(now, 'Retrying the interrupted game in full')
         else:
-            if self.data.get('reason'):
-                self.data['deadline'] = now
             self.refresh(now)
 
     @classmethod
@@ -147,26 +153,45 @@ class BroadcastSchedule:
         opening, cutoff = self.window(now)
         return now if now < cutoff.timestamp() else (opening + timedelta(days=1)).timestamp()
 
-    def set_next_start(self, earliest):
-        # next_start_at is gameplay time; the broadcast begins one poster earlier.
-        broadcast = earliest - self.poster_seconds
-        allowed = self.allowed_start(broadcast)
-        self.data['next_start_at'] = allowed + self.poster_seconds
-        _, cutoff = self.window(self.data.get('broadcast_started_at', broadcast))
-        self.data['final_stream'] = broadcast >= cutoff.timestamp()
+    @property
+    def is_final_block(self):
+        return self.data['blocks_completed'] == self.BLOCKS_PER_DAY - 1
+
+    def following_game(self, game):
+        return self.games[(self.games.index(game) + 1) % len(self.games)]
+
+    def next_opening(self, broadcast_started_at):
+        opening, _ = self.window(broadcast_started_at)
+        return (opening + timedelta(days=1)).timestamp()
+
+    def set_next_start(self, gameplay_end):
+        next_poster = gameplay_end
+        if self.is_final_block:
+            next_poster = max(gameplay_end + self.poster_seconds,
+                              self.next_opening(self.data['broadcast_started_at']))
+        self.data.update(next_start_at=next_poster + self.poster_seconds,
+                         final_stream=self.is_final_block)
 
     def save(self):
         self.data['updated'] = time.time()
         write_state(self.path, self.data)
+
+    @property
+    def opening_seconds(self):
+        return 0 if self.data.get('skip_countdown') else self.poster_seconds
+
+    def opening_deadline(self, now):
+        return max(self.data['next_start_at'], now + self.opening_seconds)
 
     def refresh(self, now):
         if self.data['phase'] in ('live', 'starting', 'ending'):
             return
         self.data.pop('ending', None)
         self.data.pop('transition', None)
-        earliest = self.allowed_start(max(now, self.data['deadline'] - self.poster_seconds)) + self.poster_seconds
-        self.data.update(phase='overnight' if self.allowed_start(now) > now else 'break',
-                         next_start_at=earliest, next_game=self.data['game'])
+        opening = self.opening_seconds
+        earliest = self.allowed_start(max(now, self.data['deadline']))
+        self.data.update(phase='overnight' if earliest > now else 'break',
+                         next_start_at=earliest + opening, next_game=self.data['game'])
         self.save()
 
     def preparing(self, now):
@@ -174,21 +199,28 @@ class BroadcastSchedule:
         self.save()
 
     def starting(self, now):
-        if self.allowed_start(now) != now:
+        if self.data['phase'] != 'starting' and self.allowed_start(now) != now:
             self.data.update(phase='break', deadline=now)
             self.refresh(now)
             return False
-        start = max(self.data['next_start_at'], now + self.poster_seconds)
-        self.data.update(phase='starting', deadline=start, next_start_at=start, broadcast_started_at=now,
-                         final_stream=False)
+        start = self.opening_deadline(now)
+        self.data.setdefault('broadcast_started_at', now)
+        self.data.update(phase='starting', deadline=start, next_start_at=start, final_stream=self.is_final_block)
         self.data.pop('waiting_for_capture', None)
         self.save()
         return True
 
-    def ending(self, now):
-        self.data.update(phase='ending', deadline=now + self.poster_seconds,
-                         session_ended_at=now, next_start_at=now + self.BREAK_SECONDS)
-        self.set_next_start(now + self.BREAK_SECONDS)
+    def advance(self, now):
+        if self.is_final_block:
+            self.data.update(phase='ending', deadline=now + self.poster_seconds)
+            self.set_next_start(now)
+        else:
+            game = self.data['next_game']
+            start = now + self.poster_seconds
+            self.data.update(phase='starting', game=game, next_game=self.following_game(game),
+                             deadline=start, next_start_at=start, slot_id=uuid.uuid4().hex,
+                             blocks_completed=self.data['blocks_completed'] + 1)
+            self.data['final_stream'] = self.is_final_block
         self.save()
 
     def start(self, now):
@@ -198,62 +230,83 @@ class BroadcastSchedule:
         self.data.setdefault('broadcast_started_at', now)
         duration = self.data.get('resume_seconds', self.LIVE_SECONDS)
         self.data.update(phase='live', started_at=now, deadline=now + duration, session_seconds=duration,
-                         next_game=self.games[(self.games.index(self.data['game']) + 1) % len(self.games)],
-                         next_start_at=now + duration + self.BREAK_SECONDS)
-        self.set_next_start(now + duration + self.BREAK_SECONDS)
+                         next_game=self.following_game(self.data['game']))
+        self.set_next_start(now + duration)
         self.data.pop('resume_seconds', None)
         self.data.pop('retry_at', None)
         self.data.pop('reason', None)
         self.data.pop('waiting_for_capture', None)
         self.data.pop('ending', None)
         self.data.pop('transition', None)
+        self.data.pop('skip_countdown', None)
         self.save()
         return True
 
     def retry(self, now, reason):
-        """Pause the game clock and retry after a beat without repeating the countdown."""
+        """Pause live gameplay or keep the countdown running during a retry."""
         if 'broadcast_started_at' not in self.data and self.allowed_start(now) != now:
-            self.interrupt(now, reason, wait=False)
+            self.interrupt(now, reason)
             return False
         if self.data['phase'] == 'live':
             self.data['resume_seconds'] = max(0, self.data['deadline'] - now)
-        self.data.update(phase='starting', next_start_at=now, deadline=now,
+        start = max(now, self.data['next_start_at']) if self.data['phase'] == 'starting' else now
+        self.data.update(phase='starting', next_start_at=start, deadline=start,
                          retry_at=now + 5, reason=reason, waiting_for_capture=False)
         self.data.pop('transition', None)
         self.data.pop('ending', None)
         self.save()
 
     def finish(self, now):
-        end = self.data.pop('session_ended_at', now)
-        self.data.pop('broadcast_started_at', None)
-        self.data.update(game=self.data['next_game'], phase='break',
-                         deadline=end + self.BREAK_SECONDS, slot_id=uuid.uuid4().hex)
+        opening = self.next_opening(self.data.pop('broadcast_started_at', self.data.get('started_at', now)))
+        self.data.update(game=self.data['next_game'], phase='overnight', blocks_completed=0,
+                         deadline=opening, slot_id=uuid.uuid4().hex)
         self.refresh(now)
 
-    def interrupt(self, now, reason='Broadcast interrupted; retrying a full session', *, wait=True):
-        self.data.pop('broadcast_started_at', None)
-        self.data.update(phase='break', deadline=now + (self.BREAK_SECONDS if wait else 0),
-                         reason=reason, slot_id=uuid.uuid4().hex)
+    def interrupt(self, now, reason='Broadcast interrupted; retrying a full game'):
+        started = self.data.get('broadcast_started_at')
+        if started is not None and now >= self.next_opening(started):
+            self.data.pop('broadcast_started_at')
+            self.data['blocks_completed'] = 0
+        deadline = max(now, self.data['deadline']) if self.data['phase'] == 'overnight' else now
+        self.data.update(phase='break', deadline=deadline, reason=reason, slot_id=uuid.uuid4().hex)
         self.refresh(now)
 
-    def request_start(self, now, game=None):
-        if self.data['phase'] in ('live', 'starting', 'ending', 'preparing'):
+    def request_start(self, now, game=None, *, skip_countdown=False):
+        if self.data['phase'] == 'starting':
+            if (skip_countdown and game in (None, self.data['game'])
+                    and now < self.data['next_start_at']):
+                self.data.update(skip_countdown=True, next_start_at=now, deadline=now)
+                self.save()
+            return
+        if self.data['phase'] in ('live', 'ending', 'preparing'):
             return
         if game is not None and game in self.games:
             self.data['game'] = game
         for key in ('resume_seconds', 'retry_at', 'waiting_for_capture'):
             self.data.pop(key, None)
-        self.interrupt(now, 'Starting the requested broadcast', wait=False)
+        if skip_countdown:
+            self.data['skip_countdown'] = True
+        self.interrupt(now, 'Starting the requested broadcast')
 
     def upcoming(self, now, count=8):
-        game = self.data['next_game'] if self.data['phase'] in ('live', 'ending') else self.data['game']
+        in_game = self.data['phase'] in ('live', 'ending')
+        game = self.data['next_game'] if in_game else self.data['game']
         start = max(now, self.data['next_start_at'])
+        block = self.data['blocks_completed'] + int(in_game)
+        opening, _ = self.window(self.data.get('broadcast_started_at', start - self.opening_seconds))
+        if block == self.BLOCKS_PER_DAY:
+            opening += timedelta(days=1)
+            block = 0
         result = []
-        for offset in range(count):
-            start = self.allowed_start(start - self.poster_seconds) + self.poster_seconds
-            result.append({'key': f"{self.data['slot_id']}:{offset}", 'game': game, 'start': start})
-            game = self.games[(self.games.index(game) + 1) % len(self.games)]
-            start += self.LIVE_SECONDS + self.BREAK_SECONDS
+        for _ in range(count):
+            result.append({'key': f'{opening.date()}:{block}', 'game': game, 'start': start})
+            game = self.following_game(game)
+            block += 1
+            start += self.LIVE_SECONDS + self.poster_seconds
+            if block == self.BLOCKS_PER_DAY:
+                opening += timedelta(days=1)
+                start = max(start + self.poster_seconds, opening.timestamp() + self.poster_seconds)
+                block = 0
         return result
 
 

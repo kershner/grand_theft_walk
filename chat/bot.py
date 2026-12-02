@@ -95,16 +95,25 @@ def read_schedule(path):
 def schedule_countdown(schedule):
     if schedule.get('phase'):
         phase = schedule['phase']
+        if phase == 'preparing':
+            return 'Preparing the broadcast'
+        if phase == 'starting' and schedule.get('waiting_for_capture'):
+            return f"Loading {get_game(schedule['game']).title}"
+        next_game = phase == 'live' and not schedule.get('final_stream')
         deadline = schedule.get('deadline') if phase in ('live', 'ending') else schedule.get('next_start_at')
+        if next_game:
+            deadline = schedule.get('next_start_at', deadline)
         if type(deadline) not in (int, float) or not math.isfinite(deadline):
             return ''
-        duration = duration_text(max(0, math.ceil((deadline - time.time()) / 60)) * 60)
-        label = {'live': 'Next stream break in', 'starting': 'Walking starts in',
-                 'ending': 'Stream ends in'}.get(phase, 'Next session in')
-        if phase == 'preparing':
-            return 'Preparing the next broadcast'
+        remaining = deadline - time.time()
+        duration = duration_text(remaining if phase in ('starting', 'ending') else math.ceil(remaining / 60) * 60)
+        live_label = 'Closing countdown in' if schedule.get('final_stream') else 'Next game in'
+        label = {'live': live_label, 'starting': 'Walking starts in',
+                 'ending': 'Stream ends in'}.get(phase, 'Next stream in')
         text = f'{label} {duration}'
-        if phase not in ('live', 'ending'):
+        if next_game and schedule.get('next_game'):
+            text += f" · {get_game(schedule['next_game']).title}"
+        elif phase not in ('live', 'ending'):
             text += f" · {get_game(schedule['game']).title}"
         return text
     return ''
@@ -241,7 +250,7 @@ class ChatBot:
         if self.ready_state() is None:
             schedule = self._schedule()
             if schedule.get('phase') and schedule['phase'] != 'live':
-                await ctx.send(schedule_countdown(schedule) + ' · 2 hours live, 2 hours off')
+                await ctx.send(schedule_countdown(schedule))
                 return
             await ctx.send("Game loading; please wait.")
             return
@@ -418,10 +427,11 @@ class ChatBot:
                 self.announced_ending = identity
                 from chat.twitch import offline_title
                 return [offline_title(schedule.get('transition', schedule))]
-            if STREAM_WARNING_SECONDS - 60 < remaining <= STREAM_WARNING_SECONDS and self.warned_slot != identity:
+            if (schedule.get('final_stream') and self.warned_slot != identity
+                    and STREAM_WARNING_SECONDS - 60 < remaining <= STREAM_WARNING_SECONDS):
                 self.warned_slot = identity
                 from streaming.obs import break_message
-                return ['The stream is ending in 10 minutes!  ' + break_message(
+                return ['The closing countdown starts in 10 minutes!  ' + break_message(
                     schedule['next_game'], schedule.get('final_stream', False))]
             return []
         return []

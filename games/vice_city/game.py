@@ -1,5 +1,6 @@
 """Pinned classic Vice City layout and reversible walking/map changes."""
 
+import logging
 import math
 import struct
 from pathlib import Path
@@ -20,6 +21,7 @@ from core.winmemory import Memory as ProcessMemory, RuntimeChanges as SharedRunt
 from games import Capabilities
 
 
+logger = logging.getLogger(__name__)
 CAPABILITIES = Capabilities(protection=True, unlock_map=True, walk_binding=True, walking_pace=True, first_person=True, respawn=True, jump=True, autosave=True, view=True, radio=True)
 WALK_KEYS = {"forward": "w", "back": "s"}
 # Calibrated native input: roughly 0.2 degrees per mouse unit. Keep the
@@ -227,6 +229,46 @@ class Game:
         }
 
 
+# Keep native cars visible through the 100–120-unit on-screen spawn band.
+# The otherwise unused vehicle fade-distance slot carries the car-only detail
+# threshold so the boat and helicopter callbacks can keep their own threshold.
+VEHICLE_RENDER_PATCHES = (
+    (0x5818B7, b"\xd9\x05", 0x69A1DC, 0x68AC70),  # Visibility: 90 -> 125
+    (0x5818CB, b"\xd9\x05", 0x69A1E0, 0x69A1DC),  # Detail slot: 100 -> 90
+    (0x582166, b"\xd8\x1d", 0x974B00, 0x97508C),  # High-detail body
+    (0x5822B6, b"\xd8\x1d", 0x974B00, 0x97508C),  # High-detail windows
+    (0x5824E6, b"\xd8\x1d", 0x974B00, 0x97508C),  # Low-detail body
+)
+VEHICLE_FADE_IN = 0x5B45AD
+
+
+def fix_vehicle_pop_in(memory):
+    """Apply the traffic rendering changes to Vice City's pinned executable."""
+    patches = [
+        (address, opcode, struct.pack("<I", old), struct.pack("<I", new))
+        for address, opcode, old, new in VEHICLE_RENDER_PATCHES
+    ]
+    # At the managed 30 FPS cap, 8 alpha units per frame gives roughly a
+    # one-second fade-in, matching the existing fade-out speed.
+    patches.append((VEHICLE_FADE_IN, b"\x83\xc0", b"\x10", b"\x08"))
+    if (memory.read(0x68AC70, 4) != struct.pack("<f", 125.0)
+            or memory.read(0x69A1DC, 4) != struct.pack("<f", 90.0)):
+        raise RuntimeError("Unexpected Vice City vehicle distance constants.")
+
+    pending = []
+    for address, opcode, old, new in patches:
+        instruction = memory.read(address, len(opcode) + len(old))
+        if instruction == opcode + old:
+            pending.append((address + len(opcode), new))
+        elif instruction != opcode + new:
+            raise RuntimeError(f"Unexpected Vice City vehicle instruction at {address:#x}.")
+
+    for address, new in pending:
+        memory.write_code(address, new)
+    if pending:
+        logger.info("Vice City traffic rendering patched: 125 visibility, 90 car detail, slower fade-in.")
+
+
 class Memory(ProcessMemory):
     def __init__(self, writable=False, pid=None):
         super().__init__(writable=writable, pid=pid, game="vice_city")
@@ -235,6 +277,8 @@ class Memory(ProcessMemory):
             # plus the pinned executable hash checked by ProcessMemory.
             if self.read(0x667BF0, 4) != bytes.fromhex("5589e553"):
                 raise RuntimeError("Vice City's classic 1.0 runtime signature does not match.")
+            if writable:
+                fix_vehicle_pop_in(self)
         except Exception:
             self.close()
             raise
@@ -452,10 +496,28 @@ def unlock_interiors(game, changes):
 
 CAMERA_MODULE = "FirstPerson.asi"
 CAMERA_MODULE_SHA256 = "b63145e7f5c13e893aa4e38a765d58eba3857831f4fd3a45c6f4ea80601806aa"
+ON_FOOT_NEAR_CLIP_LOAD = 0x8B26
+ON_FOOT_NEAR_CLIP_SETTING = 0x1D37BC
+ON_FOOT_NEAR_CLIP_CONSTANT = 0x2A320
 PED_ZOOM_INDICATOR = 0x7E4688 + 0x164
 CONTROL_METHOD = MENU + 0x5B
 MOUSE_THIRD_PERSON = 0xA10B4C
 ACTIVE = 0x1D2EA6
+
+
+def fix_camera_near_clip(memory, module):
+    """Use the pinned provider's 0.3 constant for the on-foot near plane."""
+    base = module["base"]
+    address = base + ON_FOOT_NEAR_CLIP_LOAD
+    opcode = b"\xf3\x0f\x10\x05"  # movss xmm0, dword ptr [absolute address]
+    original = struct.pack("<I", base + ON_FOOT_NEAR_CLIP_SETTING)
+    replacement = struct.pack("<I", base + ON_FOOT_NEAR_CLIP_CONSTANT)
+    instruction = memory.read(address, 8)
+    if (instruction not in (opcode + original, opcode + replacement)
+            or memory.read(base + ON_FOOT_NEAR_CLIP_CONSTANT, 4) != struct.pack("<f", 0.3)):
+        raise RuntimeError("Unexpected Vice City first-person near clip instruction or constant")
+    if instruction == opcode + original:
+        memory.write_code(address + len(opcode), replacement)
 
 
 class FirstPersonCamera:
@@ -472,14 +534,16 @@ class FirstPersonCamera:
             if module is None:
                 raise RuntimeError("First-person mod is not installed or loaded")
             if module != self.bound:
-                if (module["size"] <= ACTIVE
+                if (module["size"] < ON_FOOT_NEAR_CLIP_SETTING + 4
                         or sha256(module["path"])
                         != CAMERA_MODULE_SHA256):
                     raise RuntimeError("Unsupported first-person mod version")
                 self.bound = self.original = self.last_written = None
                 if self.mem.byte(module["base"] + ACTIVE) not in (0, 1):
                     raise RuntimeError("Invalid first-person camera flag")
+                fix_camera_near_clip(self.mem, module)
                 self.bound = module
+                logger.info("Vice City on-foot first-person near clip set to 0.3.")
             if not can_control(Game(self.mem, zones=[]).snapshot()):
                 return False
             current = self.mem.unpack(PED_ZOOM_INDICATOR, "f")[0]

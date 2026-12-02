@@ -269,6 +269,20 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
             ["Game loading; please wait."] * len(unavailable_states),
         )
 
+    def test_info_reports_next_game_and_handoff_countdown(self):
+        now = time.time()
+        schedule = dict(phase='live', deadline=now + 720, next_start_at=now + 900, next_game='vice_city')
+        bot = self.app.extensions['gtw_bot']
+        with patch.object(bot, '_schedule', return_value=schedule), patch('chat.bot.time.time', return_value=now):
+            self.command('info')
+            self.assertIn('Next game in 15m · Vice City', self.client.get('/chat').json['messages'][-1])
+            schedule.update(phase='starting', game='vice_city', next_start_at=now + 82)
+            self.command('info')
+            self.assertEqual(self.client.get('/chat').json['messages'][-1], 'Walking starts in 1m22s · Vice City')
+            schedule['waiting_for_capture'] = True
+            self.command('info')
+            self.assertEqual(self.client.get('/chat').json['messages'][-1], 'Loading Vice City')
+
 
     def test_invalid_movement_is_silent_and_help_remains_available(self):
         with self.assertLogs("chat.bot", level="WARNING"):

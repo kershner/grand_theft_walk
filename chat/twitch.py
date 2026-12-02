@@ -88,6 +88,10 @@ class StreamMetadata:
         if schedule.get('phase') in ('break', 'overnight') and not explicit and not schedule.get('transition'):
             return False  # Keep the title already published when the last stream ended.
         schedule = schedule.get('transition', schedule)
+        game = schedule.get('game', self.game)
+        if game != self.game:
+            self.game, self.category = game, CATEGORIES[game]
+            self.game_id = self.last_title = None
         if schedule.get('phase') in ('starting', 'ending'):
             phase = 'waiting' if schedule.get('waiting_for_capture') else schedule['phase']
             title = poster_message(phase, schedule['next_start_at'], time.time(),

@@ -17,6 +17,7 @@ from games import ACTIVE_GAMES, ROOT, get_game
 
 
 POSTERS = {game: f"{game}_poster_2560x1440.png" for game in ACTIVE_GAMES}
+POSTER_MUSIC_FADE_FILTER = 'GTW Countdown Fade'
 
 
 def configure_poster_music(client, plan, *, root=ROOT, check=False):
@@ -61,6 +62,15 @@ def configure_poster_music(client, plan, *, root=ROOT, check=False):
                 client.set_input_settings(name, settings, True)
         client.set_input_mute(name, False)
         client.set_input_audio_monitor_type(name, 'OBS_MONITORING_TYPE_NONE')
+        filters = client.get_source_filter_list(name).filters
+        fade = next((row for row in filters if row['filterName'] == POSTER_MUSIC_FADE_FILTER), None)
+        if fade is None:
+            client.create_source_filter(name, POSTER_MUSIC_FADE_FILTER, 'gain_filter', {'db': 0.0})
+        else:
+            if fade['filterKind'] != 'gain_filter':
+                raise ValueError(f'{POSTER_MUSIC_FADE_FILTER!r} on {name!r} must be a Gain filter.')
+            client.set_source_filter_settings(name, POSTER_MUSIC_FADE_FILTER, {'db': 0.0}, True)
+            client.set_source_filter_enabled(name, POSTER_MUSIC_FADE_FILTER, True)
         client.set_scene_item_locked(scene, item_id, True)
         # Destination overrides cover both entering the poster and returning to gameplay.
         for target in (scene, row['scene']):
@@ -84,7 +94,7 @@ def poster_message(phase, next_start_at=None, now=None, *, game=None, deadline=N
                    next_game=None, multiline=False):
     now = time.time() if now is None else now
     if phase in ('starting', 'waiting'):
-        message = f"{get_game(game).title} walkin' starting soon"
+        message = f"{get_game(game).title} walkin' soon"
         if phase == 'waiting':
             return f'{message}...'
         if next_start_at is None:

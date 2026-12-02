@@ -171,7 +171,6 @@
   <div id="schedule-phase" style="color: var(--accent)"></div>
   <div id="schedule-countdown" style="padding: 6px 0"></div>
   <small id="schedule-start"></small>
-  <div><small>2 hours live · 2 hours off · Every day</small></div>
   <small id="schedule-sync" style="color: var(--dim)"></small>
 </section>
 
@@ -216,13 +215,12 @@ async function pollSchedule() {
     const section = document.getElementById('schedule');
     section.hidden = !data.phase;
     if (!data.phase) return;
-    document.querySelector('header .subtitle').textContent = '2 hours walking · opening and closing posters';
     const names = {san_andreas: 'San Andreas', vice_city: 'Vice City', gta_iii: 'GTA III'};
     const stale = Date.now() / 1000 - data.updated > 45;
-    const labels = {live: `LIVE · ${names[data.game]}`, break: 'OFFLINE · Taking a break',
+    const labels = {live: `LIVE · ${names[data.game]}`, break: 'OFFLINE',
                     overnight: 'Between broadcasts', preparing: 'Preparing broadcast',
                     starting: `LIVE · Starting soon · ${names[data.game]}`,
-                    ending: `LIVE · Taking a break · ${names[data.game]}`};
+                    ending: 'LIVE · Closing countdown'};
     document.getElementById('schedule-phase').textContent = stale ? 'Connection lost' : labels[data.phase];
     document.getElementById('schedule-countdown').textContent = stale ? '' : data.countdown;
     const start = new Intl.DateTimeFormat('en-US', {timeZone: 'America/New_York',

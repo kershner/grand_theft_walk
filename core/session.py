@@ -168,6 +168,7 @@ def launch(game, startup_type, argv=None):
     parser.add_argument("--seconds", type=float, help="End the controller after a development test")
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument('--allow-other-games', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--wait-to-walk', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not math.isfinite(args.timeout) or not 10 <= args.timeout <= 600:
@@ -210,7 +211,7 @@ def launch(game, startup_type, argv=None):
             path = startup.prepare(args.state_dir)
             logger.info("Loaded and ready: %s", path)
             if not args.prepare_only:
-                args.walk = True
+                args.walk = not args.wait_to_walk
                 run(args, game, pid=process.pid)
         finally:
             try:
