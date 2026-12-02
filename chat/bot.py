@@ -111,9 +111,7 @@ def schedule_countdown(schedule):
         label = {'live': live_label, 'starting': 'Walking starts in',
                  'ending': 'Stream ends in'}.get(phase, 'Next stream in')
         text = f'{label} {duration}'
-        if next_game and schedule.get('next_game'):
-            text += f" · {get_game(schedule['next_game']).title}"
-        elif phase not in ('live', 'ending'):
+        if phase not in ('live', 'ending'):
             text += f" · {get_game(schedule['game']).title}"
         return text
     return ''

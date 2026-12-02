@@ -40,15 +40,15 @@ hash stop startup. The provider's binary is unmodified.
 
 The provider normally forces the RenderWare near plane to 0.01 each frame,
 causing distant waterfront surfaces to z-fight. Startup and controller attachment
-replace only that instruction's float immediate with 0.3 at module RVA 0x3F87,
+set that instruction's float immediate to 0.5 at module RVA 0x3F87,
 after checking the pinned file hash and instruction at RVA 0x3F81. The installed
 ASI stays unchanged; unknown instructions are rejected. This avoids racing the
 renderer with per-tick camera writes. A standalone comparison in the same scene
-removed the waterfront artifacts at 0.1; a further comparison at 0.3, 0.5,
-and 0.9 addressed the remaining bridge/building artifacts. Keep 0.3 to limit
-close-up clipping. Restoring 0.01 reproduced the original artifacts;
-the far plane stayed at approximately 2000. Close-up/body clipping still depends
-on the camera position.
+removed the waterfront artifacts at 0.1. Earlier bridge comparisons included
+0.3, 0.5, and 0.9. The 0.5 setting gives distant geometry more depth precision
+than 0.3 and clips less nearby geometry than 0.9. Controller attachment also
+accepts the previous 0.3 setting so it can update an already patched process.
+The far plane was approximately 2000 during those comparisons.
 
 HUD hiding uses CHud::m_Wants_To_Draw_Hud at 0x95CF41, verified in the 1.1 draw
 routine. This suppresses the health/armour, weapon, money, clock, wanted stars,

@@ -315,12 +315,12 @@ CAMERA_MODULE_SHA256 = "95e4297221206e8be734f9defa074522fd441ce25df57cfd9e519835
 CAMERA_ACTIVE = 0x334445
 CAMERA_NEAR_CLIP_INSTRUCTION = 0x3F81
 CAMERA_NEAR_CLIP_PREFIX = b"\xc7\x80\x80\x00\x00\x00"
-CAMERA_NEAR_CLIP = struct.pack("<f", 0.3)
+CAMERA_NEAR_CLIP = struct.pack("<f", 0.5)
 PED_ZOOM_INDICATOR = CAMERA + 0x160
 
 
 def fix_camera_near_clip(memory, module):
-    """Replace the pinned provider's per-frame 0.01 near plane with 0.3.
+    """Set the pinned provider's per-frame near plane to 0.5.
 
     Patch the instruction once, rather than racing the renderer by writing the
     live camera every controller tick. Keep the installed ASI hash unchanged.
@@ -329,7 +329,7 @@ def fix_camera_near_clip(memory, module):
     address = module["base"] + CAMERA_NEAR_CLIP_INSTRUCTION
     instruction = memory.read(address, 10)
     if (instruction[:6] != CAMERA_NEAR_CLIP_PREFIX or
-            instruction[6:] not in (struct.pack("<f", 0.01), CAMERA_NEAR_CLIP)):
+            instruction[6:] not in (struct.pack("<f", 0.01), struct.pack("<f", 0.3), CAMERA_NEAR_CLIP)):
         raise RuntimeError("Unexpected GTA III first person near clip instruction")
     if instruction[6:] != CAMERA_NEAR_CLIP:
         memory.write_code(address + 6, CAMERA_NEAR_CLIP)

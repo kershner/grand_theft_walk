@@ -19,11 +19,10 @@ from core.config import BroadcastSchedule, load_parameters, select_game, twitch_
 from core.files import StateStore, write_state, read_state, state_exists, delete_state
 from core.runtime import WalkerControl, chat_ready, configure_logging
 from games import ACTIVE_GAMES, ROOT, get_game
-from streaming.obs import POSTER_MUSIC_FADE_FILTER, configure_backgrounds, poster_scene, poster_message
+from streaming.obs import POSTER_FADE_SECONDS, POSTER_MUSIC_FADE_FILTER, configure_backgrounds, poster_scene, poster_message
 
 
 logger = logging.getLogger(__name__)
-POSTER_FADE_SECONDS = 3
 
 
 def show_console():
@@ -294,7 +293,8 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
                 tokens.ensure_fresh()
                 sync = TwitchSchedule(params, tokens) if params.get('SCHEDULE', {}).get('twitch_calendar', False) else None
                 obs = OBS(dict(params.get('OBS', {}), scheduled=True,
-                               recover_owned=schedule.data.get('obs_managed', False)))
+                               recover_owned=schedule.data.get('obs_managed', False)),
+                          audio_mute_record=ROOT / 'runtime' / f'obs-game-audio-{mode}')
                 obs.prepare(schedule.data['game'])
                 if resume_live and obs.started_stream:
                     if schedule.data['phase'] == 'live':
@@ -392,6 +392,7 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
                         state, controller_unavailable_since = poll_live_game(
                             games.active, monotonic, controller_unavailable_since)
                         if obs is not None:
+                            obs.finish_game_transition()
                             status = obs.client.get_stream_status()
                             if not status.output_active or getattr(status, 'output_reconnecting', False):
                                 raise RuntimeError('Broadcast connection was interrupted')
@@ -432,25 +433,34 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
                         if now >= schedule.data.get('retry_at', 0):
                             if not game_prepared:
                                 game_prepared = games.prepare(game)
-                                if game_prepared and obs is not None and not schedule.data.get('skip_countdown'):
-                                    fade_end = max(schedule.data['next_start_at'], time.time() + POSTER_FADE_SECONDS)
+                                if game_prepared and obs is not None:
+                                    obs.stage_game(game)
                             elif now >= schedule.data['next_start_at'] - POSTER_FADE_SECONDS:
                                 if not chat_ready(games.active.snapshot()):
                                     raise RuntimeError('Game became unavailable during the countdown')
                             start_at = schedule.data['next_start_at']
-                            if fade_end is not None and not schedule.data.get('skip_countdown') and not game_visible:
-                                if now >= fade_end - POSTER_FADE_SECONDS:
+                            if obs is not None and game_prepared:
+                                skip = schedule.data.get('skip_countdown')
+                                if not game_visible and obs.capture_ready(game):
+                                    if not skip and fade_end is None:
+                                        fade_end = max(start_at, now + POSTER_FADE_SECONDS)
+                                    transition_at = fade_end - POSTER_FADE_SECONDS if not skip else start_at
+                                    if now >= transition_at:
+                                        obs.show_game(game)
+                                        game_visible = True
+                                elif not game_visible:
+                                    fade_end = None
+                                if game_visible and fade_end is not None and not skip:
                                     obs.fade_poster_music(game, fade_end - now)
                                     poll_interval = .1
-                                start_at = fade_end
+                                    start_at = fade_end
                             if now >= schedule.data['next_start_at']:
                                 if not schedule.data.get('waiting_for_capture'):
                                     schedule.data['waiting_for_capture'] = True
                                     schedule.save()
-                                if obs is not None and game_prepared and now >= start_at and not game_visible:
-                                    obs.show_game(game)
-                                    game_visible = True
-                                if game_prepared and (obs is None or (game_visible and obs.capture_ready(game))):
+                                if now >= start_at and game_prepared and (obs is None or game_visible):
+                                    if obs is not None and not obs.capture_ready(game):
+                                        raise RuntimeError('Game capture became unavailable during the crossfade')
                                     games.walking(True)
                                     live_started = time.monotonic()
                                     schedule.start(time.time())
@@ -522,13 +532,21 @@ logger = logging.getLogger(__name__)
 
 
 class OBS:
-    def __init__(self, settings):
+    def __init__(self, settings, *, audio_mute_record=None):
         self.settings = settings
         self.client = None
         self.started_stream = False
         self.poster_text = {}
         self.poster_music_gain = {}
         self.poster_layout_pending = False
+        self.enabled_studio_mode = False
+        self.audio_mute_record = audio_mute_record
+        self.muted_game_inputs = []
+        if audio_mute_record is not None:
+            try:
+                self.muted_game_inputs = read_state(audio_mute_record)['inputs']
+            except FileNotFoundError:
+                pass
 
     def prepare(self, game):
         settings = self.settings
@@ -590,6 +608,8 @@ class OBS:
             raise RuntimeError('Scheduled opening and closing screens require OBS.backgrounds.')
         self.update_poster_text(game, phase, next_start_at, **message_options)
         self.set_poster_music_gain(game, 0.0)
+        self.mute_game_audio()
+        self.restore_studio_mode()
         self.client.set_current_program_scene(poster_scene(game))
 
     def update_poster_text(self, game, phase, next_start_at=None, **message_options):
@@ -603,10 +623,50 @@ class OBS:
             self.client.set_input_settings(f'GTW Countdown - {game}', {'text': countdown}, True)
             self.poster_text[game] = text
 
+    def stage_game(self, game):
+        scene = self.settings['scenes'][game]
+        if not self.client.get_studio_mode_enabled().studio_mode_enabled:
+            self.client.set_studio_mode_enabled(True)
+            self.enabled_studio_mode = True
+        self.client.set_current_preview_scene(scene)
+
     def show_game(self, game):
-        scene = self.settings.get('scenes', {}).get(game)
-        if scene:
-            self.client.set_current_program_scene(scene)
+        scene = self.settings['scenes'][game]
+        if self.client.get_current_preview_scene().current_preview_scene_name != scene:
+            raise RuntimeError('OBS Preview changed before the gameplay crossfade')
+        self.client.trigger_studio_mode_transition()
+
+    def finish_game_transition(self):
+        if ((self.enabled_studio_mode or self.muted_game_inputs)
+                and self.client.get_current_scene_transition_cursor().transition_cursor >= 1):
+            self.restore_game_audio()
+            self.restore_studio_mode()
+
+    def mute_game_audio(self):
+        desktop = self.client.get_special_inputs()
+        for name in dict.fromkeys((desktop.desktop1, desktop.desktop2)):
+            if not name or name in self.muted_game_inputs or self.client.get_input_mute(name).input_muted:
+                continue
+            inputs = [*self.muted_game_inputs, name]
+            if self.audio_mute_record is not None:
+                write_state(self.audio_mute_record, {'inputs': inputs})
+            self.muted_game_inputs = inputs
+        for name in self.muted_game_inputs:
+            self.client.set_input_mute(name, True)
+
+    def restore_game_audio(self):
+        if not self.muted_game_inputs:
+            return
+        for name in self.muted_game_inputs:
+            self.client.set_input_mute(name, False)
+        if self.audio_mute_record is not None:
+            delete_state(self.audio_mute_record)
+        self.muted_game_inputs = []
+
+    def restore_studio_mode(self):
+        if self.enabled_studio_mode:
+            self.client.set_studio_mode_enabled(False)
+            self.enabled_studio_mode = False
 
     def fade_poster_music(self, game, seconds_left):
         ratio = min(1.0, max(0.0, seconds_left / POSTER_FADE_SECONDS))
@@ -709,6 +769,14 @@ class OBS:
         except Exception:
             logger.error("Could not stop the managed OBS stream; check OBS.")
         finally:
+            try:
+                self.restore_studio_mode()
+            except Exception:
+                logger.warning('Could not restore the previous OBS Studio Mode setting.')
+            try:
+                self.restore_game_audio()
+            except Exception:
+                logger.warning('Could not restore OBS game audio.')
             self.disconnect()
             if exit_app:
                 try:

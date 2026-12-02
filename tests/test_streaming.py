@@ -5,7 +5,7 @@ import tempfile
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from streaming import launch as launcher
 from streaming.launch import OBS
@@ -392,12 +392,18 @@ class ScheduledBroadcastTests(StateTestCase):
         store.delete.side_effect = lambda key: records.pop(key, None)
         obs.started_stream = False
         obs.client.get_stream_status.return_value = SimpleNamespace(output_active=True, output_reconnecting=False)
-        obs.capture_ready.return_value = True
+        staged_at = {}
+        obs.capture_ready.side_effect = lambda game: (
+            (skip_countdown and staged_at[game] == first_walk) or clock[0] >= staged_at[game] + 20)
         games.active.snapshot.return_value = {'ready': True}
         def note(name):
             return lambda *args, **kwargs: events.append((name, clock[0]))
-        for method in ('start_stream', 'stop_stream', 'show_poster', 'show_game'):
+        for method in ('start_stream', 'stop_stream', 'show_poster', 'stage_game', 'show_game'):
             getattr(obs, method).side_effect = note(method)
+        def stage(game):
+            staged_at[game] = clock[0]
+            events.append(('stage_game', clock[0]))
+        obs.stage_game.side_effect = stage
         if stop_fails:
             def failed_stop():
                 events.append(('stop_stream', clock[0]))
@@ -465,7 +471,13 @@ class ScheduledBroadcastTests(StateTestCase):
         posters = obs.show_poster.call_args_list
         games_in_order = ['san_andreas', 'vice_city', 'gta_iii'] * 2 + ['san_andreas']
         self.assertEqual([at for name, at in events if name == 'walking'], walks)
-        self.assertEqual([at for name, at in events if name == 'show_game'], walks)
+        fades = [walk - 3 for walk in walks]
+        if skip_countdown:
+            fades[0] = walks[0]
+        self.assertEqual([at for name, at in events if name == 'show_game'], fades)
+        stages = [at for name, at in events if name == 'stage_game']
+        self.assertEqual(len(stages), 7)
+        self.assertTrue(all(stage <= fade for stage, fade in zip(stages, fades)))
         self.assertEqual([call.args for call in posters[:-1]],
                          [(game, 'starting', start) for game, start in zip(games_in_order, [opening, *walks[1:]])])
         self.assertEqual(posters[-1].args, ('san_andreas', 'ending'))
@@ -497,8 +509,9 @@ class PosterTitleTests(StateTestCase):
             self.assertEqual(obs.client.set_input_settings.call_args.args[1], {'text': ''})
 
     def test_recovered_broadcast_updates_layout_only_when_poster_is_needed(self):
-        obs = OBS({})
+        obs = OBS({'scenes': {'vice_city': 'VC'}})
         obs.client = Mock()
+        obs.client.get_current_preview_scene.return_value.current_preview_scene_name = 'VC'
         obs.poster_layout_pending = True
         obs.show_game('vice_city')
         with patch('streaming.launch.configure_backgrounds') as backgrounds:
@@ -509,6 +522,7 @@ class PosterTitleTests(StateTestCase):
     def test_poster_music_fades_and_resets_for_the_next_bumper(self):
         obs = OBS({'scenes': {'vice_city': 'VC'}})
         obs.client = Mock()
+        obs.client.get_current_preview_scene.return_value.current_preview_scene_name = 'VC'
         for remaining in (3, 2, 1, 0):
             obs.fade_poster_music('vice_city', remaining)
         obs.show_game('vice_city')
@@ -523,6 +537,60 @@ class PosterTitleTests(StateTestCase):
         obs.show_poster('vice_city', 'starting', 430)
         obs.client.set_source_filter_settings.assert_called_with(
             'GTW Music - vice_city', 'GTW Countdown Fade', {'db': 0.0}, True)
+
+    def test_gameplay_crossfade_uses_preview_and_restores_studio_mode_afterward(self):
+        obs = OBS({'scenes': {'vice_city': 'VC'}})
+        obs.client = Mock()
+        obs.client.get_studio_mode_enabled.return_value.studio_mode_enabled = False
+        obs.client.get_current_preview_scene.return_value.current_preview_scene_name = 'VC'
+        obs.client.get_current_scene_transition_cursor.side_effect = [
+            SimpleNamespace(transition_cursor=.5), SimpleNamespace(transition_cursor=1.0)]
+
+        obs.stage_game('vice_city')
+        obs.show_game('vice_city')
+        obs.finish_game_transition()
+        obs.finish_game_transition()
+
+        self.assertEqual(obs.client.method_calls, [
+            call.get_studio_mode_enabled(), call.set_studio_mode_enabled(True),
+            call.set_current_preview_scene('VC'), call.get_current_preview_scene(),
+            call.trigger_studio_mode_transition(), call.get_current_scene_transition_cursor(),
+            call.get_current_scene_transition_cursor(), call.set_studio_mode_enabled(False),
+        ])
+
+    def test_changed_preview_cannot_go_live_during_the_gameplay_crossfade(self):
+        obs = OBS({'scenes': {'vice_city': 'VC'}})
+        obs.client = Mock()
+        obs.client.get_current_preview_scene.return_value.current_preview_scene_name = 'Unrelated scene'
+        with self.assertRaisesRegex(RuntimeError, 'Preview changed'):
+            obs.show_game('vice_city')
+        obs.client.trigger_studio_mode_transition.assert_not_called()
+
+    def test_desktop_audio_stays_muted_until_the_crossfade_finishes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            record = Path(folder) / 'obs-game-audio'
+            obs = OBS({}, audio_mute_record=record)
+            obs.client = Mock()
+            obs.client.get_special_inputs.return_value = SimpleNamespace(
+                desktop1='Desktop Audio', desktop2='Already muted desktop')
+            obs.client.get_input_mute.side_effect = lambda name: SimpleNamespace(
+                input_muted=name == 'Already muted desktop')
+
+            obs.show_poster('vice_city', 'starting', 430)
+            obs.client.set_input_mute.assert_called_once_with('Desktop Audio', True)
+            calls = obs.client.method_calls
+            self.assertLess(calls.index(call.set_input_mute('Desktop Audio', True)),
+                            calls.index(call.set_current_program_scene('GTW Poster - vice_city')))
+
+            resumed = OBS({}, audio_mute_record=record)
+            resumed.client = Mock()
+            resumed.client.get_current_scene_transition_cursor.side_effect = [
+                SimpleNamespace(transition_cursor=.5), SimpleNamespace(transition_cursor=1.0)]
+            resumed.finish_game_transition()
+            resumed.client.set_input_mute.assert_not_called()
+            resumed.finish_game_transition()
+            resumed.client.set_input_mute.assert_called_once_with('Desktop Audio', False)
+            self.assertEqual(OBS({}, audio_mute_record=record).muted_game_inputs, [])
 
     def setUp(self):
         from chat.twitch import StreamMetadata

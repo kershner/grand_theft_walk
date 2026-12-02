@@ -275,7 +275,9 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
         bot = self.app.extensions['gtw_bot']
         with patch.object(bot, '_schedule', return_value=schedule), patch('chat.bot.time.time', return_value=now):
             self.command('info')
-            self.assertIn('Next game in 15m · Vice City', self.client.get('/chat').json['messages'][-1])
+            info = self.client.get('/chat').json['messages'][-1]
+            self.assertIn('Next game in 15m', info)
+            self.assertNotIn('Vice City', info)
             schedule.update(phase='starting', game='vice_city', next_start_at=now + 82)
             self.command('info')
             self.assertEqual(self.client.get('/chat').json['messages'][-1], 'Walking starts in 1m22s · Vice City')

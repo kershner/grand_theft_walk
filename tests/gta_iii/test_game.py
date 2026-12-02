@@ -112,14 +112,14 @@ class CameraBindingTests(unittest.TestCase):
         mem, module, address = self.camera_memory()
         with patch.object(iii, "sha256", return_value=iii.CAMERA_MODULE_SHA256):
             iii.initialize_camera_provider(mem)
-            self.assertEqual(mem.read(address, 10), iii.CAMERA_NEAR_CLIP_PREFIX + struct.pack("<f", 0.3))
+            self.assertEqual(mem.read(address, 10), iii.CAMERA_NEAR_CLIP_PREFIX + struct.pack("<f", 0.5))
             self.assertEqual(mem.u32(module["base"] + 0x355940), iii.CAMERA)
             writes = dict(mem.data)
             iii.initialize_camera_provider(mem)
             self.assertEqual(mem.data, writes)
 
     def test_changed_instruction_is_rejected_before_startup_writes(self):
-        for offset, value in ((0, b"\x90"), (6, struct.pack("<f", 0.5))):
+        for offset, value in ((0, b"\x90"), (6, struct.pack("<f", 0.9))):
             with self.subTest(offset=offset):
                 mem, module, address = self.camera_memory()
                 mem.write(address + offset, value)
@@ -129,13 +129,14 @@ class CameraBindingTests(unittest.TestCase):
                         iii.initialize_camera_provider(mem)
                 self.assertEqual(mem.data, original)
 
-    def test_attach_fixes_camera_before_it_can_activate(self):
+    def test_attach_upgrades_previous_near_clip_before_camera_can_activate(self):
         mem, module, address = self.camera_memory()
+        mem.write(address + 6, struct.pack("<f", 0.3))
         with patch.object(iii, "sha256", return_value=iii.CAMERA_MODULE_SHA256), patch.object(iii.Game, "snapshot", return_value={"ready": False}):
             camera = iii.FirstPersonCamera(mem)
             self.assertFalse(camera.apply(True))
             self.assertIsNone(camera.error)
-        self.assertEqual(mem.read(address + 6, 4), struct.pack("<f", 0.3))
+        self.assertEqual(mem.read(address + 6, 4), struct.pack("<f", 0.5))
 
     def test_unpinned_module_is_rejected_before_memory_changes(self):
         with tempfile.TemporaryDirectory() as folder:

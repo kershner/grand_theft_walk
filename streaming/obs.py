@@ -18,6 +18,7 @@ from games import ACTIVE_GAMES, ROOT, get_game
 
 POSTERS = {game: f"{game}_poster_2560x1440.png" for game in ACTIVE_GAMES}
 POSTER_MUSIC_FADE_FILTER = 'GTW Countdown Fade'
+POSTER_FADE_SECONDS = 3
 
 
 def configure_poster_music(client, plan, *, root=ROOT, check=False):
@@ -72,9 +73,8 @@ def configure_poster_music(client, plan, *, root=ROOT, check=False):
             client.set_source_filter_settings(name, POSTER_MUSIC_FADE_FILTER, {'db': 0.0}, True)
             client.set_source_filter_enabled(name, POSTER_MUSIC_FADE_FILTER, True)
         client.set_scene_item_locked(scene, item_id, True)
-        # Destination overrides cover both entering the poster and returning to gameplay.
-        for target in (scene, row['scene']):
-            client.set_scene_scene_transition_override(target, fades[0], 1000)
+        client.set_scene_scene_transition_override(scene, fades[0], 1000)
+        client.set_scene_scene_transition_override(row['scene'], fades[0], POSTER_FADE_SECONDS * 1000)
         client.set_scene_item_enabled(scene, item_id, True)
         actual = client.get_input_settings(name).input_settings
         if any(actual.get(key) != value for key, value in settings.items()):
