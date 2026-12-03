@@ -117,6 +117,40 @@ static DWORD disabled, player, state_size, mouse_size, mouse_offset;
 static DWORD last_x, last_y;
 static int owned;
 
+typedef struct {
+    DWORD protocol;
+    volatile LONG ped;
+    DWORD identity, issued;
+} SwimRespawnState;
+typedef char SwimRespawnSizeMustBe16[sizeof(SwimRespawnState) == 16 ? 1 : -1];
+__declspec(dllexport) SwimRespawnState GTWSwimRespawn = {1};
+
+static void swim_respawn_update(void) {
+    LONG requested;
+    DWORD info;
+    BYTE focus, *ped;
+    float health;
+    if (GTWInput.game != 1 || GTWInput.status != 1 || !GTWSwimRespawn.ped) return;
+    requested = InterlockedExchange(&GTWSwimRespawn.ped, 0);
+    if (!requested || GetTickCount() - GTWSwimRespawn.issued >= 1000) return;
+    focus = *(BYTE *)0xB7CD74;
+    if (focus > 1 || *(BYTE *)(menu + menu_offset) || *(BYTE *)pause_a
+            || *(BYTE *)pause_b || *(BYTE *)0xB5F851) return;
+    info = player + focus * 0x190;
+    if (*(LONG *)info != requested || *(BYTE *)(info + 0xDC)) return;
+    if (requested < 0x10000) return;
+    ped = (BYTE *)requested;
+    health = *(float *)(ped + 0x540);
+    if (*(DWORD *)(ped + 0x20) != GTWSwimRespawn.identity || !isfinite(health) || health <= 0.0f) return;
+
+    /* The game caps player damage at 12.5 here. Keep the player alive
+       until the drowning event itself takes the last health and aborts swimming. */
+    if (health > 5.0f) *(float *)(ped + 0x540) = 5.0f;
+    ((unsigned char (__cdecl *)(void *, void *, int, int, int, BYTE))0x73A530)
+        (ped, ped, 53 /* drowning */, 10000, 3 /* torso */, 0);
+    if (*(float *)(ped + 0x540) > 0.0f) *(float *)(ped + 0x540) = health;
+}
+
 static void apply_mouse(float *movement, LONG dx, LONG dy) {
     /* These are per-frame deltas, not velocities. Some game/input paths retain
        the previous mouse state. Replace it even for zero input so a consumed
@@ -277,6 +311,7 @@ static void __cdecl update(void) {
     int active, background;
     ((void (__cdecl *)(void))update_pads)();
     GTWInput.frames++;
+    swim_respawn_update();
     terrain_update(playable());
     radio_update();
     x = GTWInput.mouse_x;

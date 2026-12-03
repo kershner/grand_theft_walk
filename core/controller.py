@@ -743,9 +743,11 @@ class Controller:
         respawn_pending = self.respawn and (self.respawn.active or self.respawn.requested(respawn_request))
         saving = self.autosave.tick(state, now, self.settings["autosave"] and not respawn_pending) if self.autosave else False
         self.radio.tick(self.settings.get('radio'), state, suspended=bool(respawn_pending))
-        if self.respawn and self.respawn.tick(respawn_request, state, now, saving=saving):
+        respawning = self.respawn and self.respawn.tick(respawn_request, state, now, saving=saving)
+        if automatic and self.respawn.last_request == automatic['id']:
+            self.last_loop_respawn = now
+        if respawning:
             if automatic:
-                self.last_loop_respawn = now
                 logger.warning('Automatic random-hospital respawn: %s',
                                self.automatic_respawn_reason)
                 self.missions.event(self.automatic_respawn_message)

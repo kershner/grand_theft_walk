@@ -6,9 +6,10 @@ import re
 import struct
 import zlib
 
-from core.controls import bind_action_key, random_hospital
+from core.controls import MODULE, bind_action_key, random_hospital
 from core.missions import load_destinations
 from core.saves import Autosave as SharedAutosave
+from core.winmemory import k32, module_export
 from games import Capabilities
 from games.san_andreas.camera import FirstPersonCamera
 
@@ -435,7 +436,7 @@ class Game:
         }
 
     def kill_player(self, state):
-        """Set only the current living player's health; native code handles death."""
+        """Ask the game to respawn the current living player."""
         if not state.get("ready"):
             return False
         ped, info = state["ped"], state["player_info"]
@@ -446,8 +447,26 @@ class Game:
         health = self.mem.unpack(ped + 0x540, "f")[0]
         if not math.isfinite(health) or health <= 0:
             return False
+        if state.get("in_water") or self.mem.byte(ped + 0x41) & 1 or self.mem.byte(ped + 0x43) & 8:
+            return self._request_swim_respawn(state)
         random_hospital(self.mem, "san_andreas")
         self.mem.write(ped + 0x540, struct.pack("<f", 0.0))
+        return True
+
+    def _request_swim_respawn(self, state):
+        # Setting health to zero can leave an active swim task indefinitely.
+        try:
+            module = self.mem.module(MODULE)
+            address = module_export(self.mem, module, "GTWSwimRespawn", 16) if module else None
+            if address is None or self.mem.u32(address) != 1:
+                raise ValueError("Missing or unsupported swim respawn bridge")
+        except (OSError, RuntimeError, ValueError) as error:
+            logger.warning("Swim respawn skipped: %s", error)
+            return False
+        random_hospital(self.mem, "san_andreas")
+        issued = k32.GetTickCount() & 0xFFFFFFFF
+        self.mem.write(address + 8, bytes.fromhex(state["identity"]) + struct.pack("<I", issued))
+        self.mem.write(address + 4, struct.pack("<I", state["ped"]))
         return True
 
     def climb_task(self, ped):

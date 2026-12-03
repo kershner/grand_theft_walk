@@ -146,7 +146,9 @@ class VehicleRenderingTests(unittest.TestCase):
         for address, opcode, old, _ in vc.VEHICLE_RENDER_PATCHES:
             self.mem.write(address, opcode + struct.pack("<I", old))
         self.mem.write(vc.VEHICLE_FADE_IN, b"\x83\xc0\x10")
+        self.mem.write(vc.VEHICLE_WHEEL_LOD, vc.VEHICLE_WHEEL_LOD_ORIGINAL + b"\xe8")
         self.mem.write(0x68AC70, struct.pack("<f", 125))
+        self.mem.write(0x69A1D8, struct.pack("<f", 70))
         self.mem.write(0x69A1DC, struct.pack("<f", 90))
 
     def test_native_traffic_patch_is_idempotent(self):
@@ -154,12 +156,22 @@ class VehicleRenderingTests(unittest.TestCase):
         for address, opcode, _, new in vc.VEHICLE_RENDER_PATCHES:
             self.assertEqual(self.mem.read(address, 6), opcode + struct.pack("<I", new))
         self.assertEqual(self.mem.read(vc.VEHICLE_FADE_IN, 3), b"\x83\xc0\x08")
+        self.assertEqual(self.mem.read(vc.VEHICLE_WHEEL_LOD, len(vc.VEHICLE_WHEEL_LOD_ORIGINAL) + 1),
+                         vc.VEHICLE_WHEEL_LOD_ALIGNED + b"\xe8")
         with patch.object(self.mem, "write_code") as write_code:
             vc.fix_vehicle_pop_in(self.mem)
             write_code.assert_not_called()
 
+    def test_wheel_alignment_can_apply_to_a_previously_patched_process(self):
+        for address, opcode, _, new in vc.VEHICLE_RENDER_PATCHES:
+            self.mem.write(address, opcode + struct.pack("<I", new))
+        self.mem.write(vc.VEHICLE_FADE_IN + 2, b"\x08")
+        with patch.object(self.mem, "write_code", wraps=self.mem.write_code) as write_code:
+            vc.fix_vehicle_pop_in(self.mem)
+            write_code.assert_called_once_with(vc.VEHICLE_WHEEL_LOD, vc.VEHICLE_WHEEL_LOD_ALIGNED)
+
     def test_unknown_instruction_or_constant_prevents_all_writes(self):
-        for address in (vc.VEHICLE_FADE_IN, 0x68AC70):
+        for address in (vc.VEHICLE_FADE_IN, vc.VEHICLE_WHEEL_LOD, 0x68AC70, 0x69A1D8):
             with self.subTest(address=address):
                 old = self.mem.read(address, 1)
                 self.mem.write(address, bytes([old[0] ^ 0xFF]))
@@ -181,9 +193,11 @@ class CameraTests(unittest.TestCase):
         self.mem.module = Mock(return_value=self.module)
         base = self.module["base"]
         self.clip_load = base + vc.ON_FOOT_NEAR_CLIP_LOAD
-        self.clip_constant = base + vc.ON_FOOT_NEAR_CLIP_CONSTANT
+        self.clip_constant = base + vc.LEGACY_ON_FOOT_NEAR_CLIP_CONSTANT
         self.clip_opcode = b"\xf3\x0f\x10\x05"
-        self.mem.write(self.clip_load, self.clip_opcode + struct.pack("<I", base + vc.ON_FOOT_NEAR_CLIP_SETTING))
+        self.clip_setting_operand = struct.pack("<I", base + vc.ON_FOOT_NEAR_CLIP_SETTING)
+        self.clip_legacy_operand = struct.pack("<I", self.clip_constant)
+        self.mem.write(self.clip_load, self.clip_opcode + self.clip_setting_operand)
         self.mem.write(self.clip_constant, struct.pack("<f", 0.3))
         self.mem.write(PED_ZOOM_INDICATOR, struct.pack("<f", 2))
         self.state = dict(ready=True, foreground=True, paused=False,
@@ -201,18 +215,27 @@ class CameraTests(unittest.TestCase):
     def selector(self):
         return self.mem.unpack(PED_ZOOM_INDICATOR, "f")[0]
 
-    def test_attach_redirects_only_the_on_foot_load_and_can_repeat(self):
+    def test_attach_preserves_the_configured_on_foot_clip(self):
         self.state["ready"] = False
+        with patch.object(self.mem, "write_code") as write_code:
+            self.assertFalse(self.camera.apply(True))
+            self.assertIsNone(self.camera.error)
+            self.assertEqual(self.mem.read(self.clip_load, 8), self.clip_opcode + self.clip_setting_operand)
+            write_code.assert_not_called()
+
+    def test_reattach_restores_the_configured_on_foot_clip_once(self):
+        self.state["ready"] = False
+        self.mem.write(self.clip_load, self.clip_opcode + self.clip_legacy_operand)
         with patch.object(self.mem, "write_code", wraps=self.mem.write_code) as write_code:
             self.assertFalse(self.camera.apply(True))
             self.assertIsNone(self.camera.error)
-            patched_operand = struct.pack("<I", self.clip_constant)
-            write_code.assert_called_once_with(self.clip_load + 4, patched_operand)
-            self.assertEqual(self.mem.read(self.clip_load, 8), self.clip_opcode + patched_operand)
+            write_code.assert_called_once_with(self.clip_load + 4, self.clip_setting_operand)
+            self.assertEqual(self.mem.read(self.clip_load, 8), self.clip_opcode + self.clip_setting_operand)
             self.assertFalse(FirstPersonCamera(self.mem).apply(True))
             write_code.assert_called_once()
 
     def test_unknown_clip_instruction_or_constant_is_rejected_before_camera_writes(self):
+        self.mem.write(self.clip_load, self.clip_opcode + self.clip_legacy_operand)
         for address in (self.clip_load, self.clip_load + 4, self.clip_constant):
             with self.subTest(address=address):
                 original = self.mem.read(address, 1)

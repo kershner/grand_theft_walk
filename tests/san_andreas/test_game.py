@@ -18,7 +18,48 @@ from games.san_andreas.game import (
     GANG_WARS_ACTIVE, PED_POOL, PED_SIZE, RELATIONSHIP_TABLE,
     Game, RuntimeChanges, WalkingPace, apply_peaceful_mode,
 )
-from tests.fixtures import MemoryFixture
+from tests.fixtures import MemoryFixture, bridge_exports
+
+
+class RespawnTests(unittest.TestCase):
+    def setUp(self):
+        self.mem = MemoryFixture()
+        self.game = Game(self.mem)
+        self.ped, self.info = 0x20000, 0x10000
+        self.identity = b"\x04\x03\x02\x01"
+        self.state = dict(ready=True, ped=self.ped, player_info=self.info,
+                          identity=self.identity.hex(), in_water=False)
+        self.mem.write(self.info, struct.pack("<I", self.ped))
+        self.mem.write(self.ped + 0x20, self.identity)
+        self.mem.write(self.ped + 0x540, struct.pack("<f", 100))
+        self.module_base = 0x30000
+        self.mailbox = self.module_base + 0x700
+        self.mem.module = Mock(return_value={"base": self.module_base, "size": 0x1000})
+
+    def test_dry_respawn_retains_the_current_health_write(self):
+        with patch("games.san_andreas.game.random_hospital") as hospital:
+            self.assertTrue(self.game.kill_player(self.state))
+        hospital.assert_called_once_with(self.mem, "san_andreas")
+        self.assertEqual(self.mem.unpack(self.ped + 0x540, "f"), (0.0,))
+        self.mem.module.assert_not_called()
+
+    def test_live_water_entry_queues_a_native_event_without_clearing_health(self):
+        bridge_exports(self.mem, self.module_base, {"GTWSwimRespawn": 0x700})
+        self.mem.write(self.mailbox, struct.pack("<I", 1))
+        self.mem.write(self.ped + 0x41, b"\x01")
+        with patch("games.san_andreas.game.random_hospital") as hospital, \
+                patch("games.san_andreas.game.k32.GetTickCount", return_value=-1):
+            self.assertTrue(self.game.kill_player(self.state))
+        hospital.assert_called_once_with(self.mem, "san_andreas")
+        self.assertEqual(self.mem.unpack(self.mailbox, "4I"), (1, self.ped, 0x01020304, 0xFFFFFFFF))
+        self.assertEqual(self.mem.unpack(self.ped + 0x540, "f"), (100.0,))
+
+    def test_old_bridge_cannot_clear_health_or_set_a_hospital_in_water(self):
+        bridge_exports(self.mem, self.module_base, {"GTWInput": 0x700})
+        with patch("games.san_andreas.game.random_hospital") as hospital, self.assertLogs(level="WARNING"):
+            self.assertFalse(self.game.kill_player(dict(self.state, in_water=True)))
+        hospital.assert_not_called()
+        self.assertEqual(self.mem.unpack(self.ped + 0x540, "f"), (100.0,))
 
 
 class WalkingPaceTests(unittest.TestCase):

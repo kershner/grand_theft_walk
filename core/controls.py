@@ -400,10 +400,10 @@ class Respawn:
                 logger.error("Respawn cancelled: could not suspend protection: %s", failures)
                 return False
         if not self.game.kill_player(state):
-            logger.warning("Respawn cancelled: the current player changed")
+            logger.warning("Respawn cancelled: the game could not start it")
             return False
         self.active, self.seen_dead, self.started_at = True, False, now
-        logger.info("Voted respawn: player health cleared; waiting for native respawn")
+        logger.info("Respawn requested; waiting for the game to respawn the player")
         return True
 
 

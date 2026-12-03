@@ -626,8 +626,12 @@ class PosterTitleTests(StateTestCase):
     def test_chat_warning_and_closing_countdown_use_next_game(self):
         from chat.bot import ChatBot
         bot = ChatBot(control=Mock())
-        schedule = dict(phase='live', deadline=1600, slot_id='first', next_game='vice_city', final_stream=False)
+        schedule = dict(phase='live', deadline=1601, next_start_at=1781, slot_id='first', next_game='vice_city',
+                        final_stream=False)
         with patch.object(bot, '_schedule', return_value=schedule), patch('chat.bot.time.time', return_value=1000):
+            self.assertEqual(bot._schedule_warning(), [])
+            schedule['deadline'] = 1600
+            self.assertEqual(bot._schedule_warning(), ['Switching to Vice City in 10 minutes!'])
             self.assertEqual(bot._schedule_warning(), [])
             schedule.update(final_stream=True, slot_id='last')
             self.assertEqual(bot._schedule_warning(), ['The closing countdown starts in 10 minutes!  Back tomorrow with Vice City!'])

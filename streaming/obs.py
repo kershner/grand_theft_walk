@@ -151,12 +151,19 @@ def configure_posters(client, plan, *, check=False):
         # Separate sources allow a smaller countdown beneath the centered message.
         for countdown in (False, True):
             name = f"GTW {'Countdown' if countdown else 'Status'} - {row['game']}"
-            position_y = height - height / (18 if countdown else 8)
+            font_size = round(height / (18 if countdown else 12))
+            transform = {
+                'positionX': width / 2, 'positionY': height - height / (18 if countdown else 8),
+                'alignment': 8, 'rotation': 0.0, 'scaleX': 1.0, 'scaleY': 1.0,
+                'boundsType': 'OBS_BOUNDS_NONE',
+                'cropLeft': 0, 'cropRight': 0, 'cropTop': 0, 'cropBottom': 0}
             settings = {'text': '', 'read_from_file': False, 'color': 0xFFFFFF, 'opacity': 100,
                         'bk_opacity': 0, 'outline': True, 'outline_color': 0,
                         'outline_size': max(2, round(height / 240)), 'outline_opacity': 100,
-                        'font': {'face': 'Arial', 'size': round(height / (18 if countdown else 12)), 'flags': 1},
-                        'align': 'center', 'valign': 'bottom', 'extents': False, 'vertical': False}
+                        'font': {'face': 'Arial', 'size': font_size, 'flags': 1},
+                        'align': 'center', 'valign': 'bottom', 'vertical': False,
+                        # Keep both scene items anchored to the same texture size as digits change.
+                        'extents': True, 'extents_wrap': False, 'extents_cx': width, 'extents_cy': 2 * font_size}
             statuses = [item for item in items if item['sourceName'] == name]
             if name not in inputs:
                 text_id = client.create_input(scene, name, text_kinds[-1], settings, True).scene_item_id
@@ -164,18 +171,14 @@ def configure_posters(client, plan, *, check=False):
                 text_id = (statuses[0]['sceneItemId'] if statuses else
                            client.create_scene_item(scene, name, True).scene_item_id)
                 client.set_input_settings(name, settings, True)
-            client.set_scene_item_transform(scene, text_id, {
-                'positionX': width / 2, 'positionY': position_y,
-                'alignment': 8, 'rotation': 0.0, 'scaleX': 1.0, 'scaleY': 1.0,
-                'boundsType': 'OBS_BOUNDS_NONE',
-                'cropLeft': 0, 'cropRight': 0, 'cropTop': 0, 'cropBottom': 0})
+            client.set_scene_item_transform(scene, text_id, transform)
             client.set_scene_item_index(scene, text_id, len(client.get_scene_item_list(scene).scene_items) - 1)
             client.set_scene_item_locked(scene, text_id, True)
             client.set_scene_item_enabled(scene, text_id, True)
-            configure_status_shadow(client, row['game'], scene, text_id, width, height, countdown=countdown)
+            configure_status_shadow(client, row['game'], scene, text_id, transform, height, countdown=countdown)
 
 
-def configure_status_shadow(client, game, scene, text_id, width, height, *, countdown=False):
+def configure_status_shadow(client, game, scene, text_id, transform, height, *, countdown=False):
     """Reuse the live text input in a darkened scene so its shadow never goes stale."""
     label = 'Countdown' if countdown else 'Status'
     shadow = f'GTW {label} Shadow - {game}'
@@ -187,15 +190,11 @@ def configure_status_shadow(client, game, scene, text_id, width, height, *, coun
     matches = [item for item in items if item['sourceName'] == text]
     shadow_text_id = (matches[0]['sceneItemId'] if matches else
                       client.create_scene_item(shadow, text, True).scene_item_id)
-    offset = max(3, round(height / 180))
-    client.set_scene_item_transform(shadow, shadow_text_id, {
-        'positionX': width / 2 + offset, 'positionY': height - height / (18 if countdown else 8) + offset,
-        'alignment': 8, 'boundsType': 'OBS_BOUNDS_NONE', 'scaleX': 1.0, 'scaleY': 1.0,
-        'rotation': 0.0, 'cropLeft': 0, 'cropRight': 0, 'cropTop': 0, 'cropBottom': 0})
+    client.set_scene_item_transform(shadow, shadow_text_id, transform)
     client.set_scene_item_enabled(shadow, shadow_text_id, True)
     client.set_scene_item_locked(shadow, shadow_text_id, True)
     filters = client.get_source_filter_list(shadow).filters
-    settings = {'brightness': -1.0, 'opacity': 85}
+    settings = {'brightness': -1.0, 'opacity': 1.0}
     if any(row['filterName'] == 'GTW Dark Shadow' for row in filters):
         client.set_source_filter_settings(shadow, 'GTW Dark Shadow', settings, True)
     else:
@@ -204,9 +203,9 @@ def configure_status_shadow(client, game, scene, text_id, width, height, *, coun
     matches = [item for item in items if item['sourceName'] == shadow]
     shadow_id = (matches[0]['sceneItemId'] if matches else
                  client.create_scene_item(scene, shadow, True).scene_item_id)
+    offset = max(3, round(height / 180))
     client.set_scene_item_transform(scene, shadow_id, {
-        'positionX': 0.0, 'positionY': 0.0, 'alignment': 5, 'boundsType': 'OBS_BOUNDS_NONE',
-        'scaleX': 1.0, 'scaleY': 1.0, 'rotation': 0.0})
+        **transform, 'positionX': offset, 'positionY': offset, 'alignment': 5})
     client.set_scene_item_index(scene, shadow_id, len(client.get_scene_item_list(scene).scene_items) - 1)
     client.set_scene_item_index(scene, text_id, len(client.get_scene_item_list(scene).scene_items) - 1)
     client.set_scene_item_enabled(scene, shadow_id, True)

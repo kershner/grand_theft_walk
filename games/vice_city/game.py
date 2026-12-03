@@ -240,6 +240,21 @@ VEHICLE_RENDER_PATCHES = (
     (0x5824E6, b"\xd8\x1d", 0x974B00, 0x97508C),  # Low-detail body
 )
 VEHICLE_FADE_IN = 0x5B45AD
+VEHICLE_WHEEL_LOD = 0x5826C0
+# RenderWheelAtomicCB selects wheel geometry independently of the car body.
+# Scale its distance by 70/90 so the stock 70-unit wheel limit follows the
+# 90-unit body transition. Preserve both camera distance multipliers and the
+# original GetAtomicFromDistance call, including its stack argument.
+VEHICLE_WHEEL_LOD_ORIGINAL = bytes.fromhex(
+    "d9 ee d9 05 78 f4 77 00 d9 fa 8b 08 d9 1c 24 d9 04 24 dd d1"
+    " d8 0d 78 47 7e 00 50 d8 35 7c 47 7e 00 d9 1c 24 dd d8"
+)
+VEHICLE_WHEEL_LOD_ALIGNED = bytes.fromhex(
+    "8b 08 d9 05 78 f4 77 00 d9 fa"  # Load model info and take sqrt of distance squared.
+    " d8 0d 78 47 7e 00 d8 35 7c 47 7e 00"  # Apply the original camera multipliers.
+    " d8 0d d8 a1 69 00 d8 35 dc a1 69 00"  # Multiply by 70 and divide by 90.
+    " 50 d9 1c 24"  # Push the wheel LOD lookup distance.
+)
 
 
 def fix_vehicle_pop_in(memory):
@@ -251,7 +266,9 @@ def fix_vehicle_pop_in(memory):
     # At the managed 30 FPS cap, 8 alpha units per frame gives roughly a
     # one-second fade-in, matching the existing fade-out speed.
     patches.append((VEHICLE_FADE_IN, b"\x83\xc0", b"\x10", b"\x08"))
+    patches.append((VEHICLE_WHEEL_LOD, b"", VEHICLE_WHEEL_LOD_ORIGINAL, VEHICLE_WHEEL_LOD_ALIGNED))
     if (memory.read(0x68AC70, 4) != struct.pack("<f", 125.0)
+            or memory.read(0x69A1D8, 4) != struct.pack("<f", 70.0)
             or memory.read(0x69A1DC, 4) != struct.pack("<f", 90.0)):
         raise RuntimeError("Unexpected Vice City vehicle distance constants.")
 
@@ -266,7 +283,7 @@ def fix_vehicle_pop_in(memory):
     for address, new in pending:
         memory.write_code(address, new)
     if pending:
-        logger.info("Vice City traffic rendering patched: 125 visibility, 90 car detail, slower fade-in.")
+        logger.info("Vice City traffic rendering patched: 125 visibility, 90 body and wheel detail cutoff, slower fade-in.")
 
 
 class Memory(ProcessMemory):
@@ -498,26 +515,28 @@ CAMERA_MODULE = "FirstPerson.asi"
 CAMERA_MODULE_SHA256 = "b63145e7f5c13e893aa4e38a765d58eba3857831f4fd3a45c6f4ea80601806aa"
 ON_FOOT_NEAR_CLIP_LOAD = 0x8B26
 ON_FOOT_NEAR_CLIP_SETTING = 0x1D37BC
-ON_FOOT_NEAR_CLIP_CONSTANT = 0x2A320
+LEGACY_ON_FOOT_NEAR_CLIP_CONSTANT = 0x2A320
 PED_ZOOM_INDICATOR = 0x7E4688 + 0x164
 CONTROL_METHOD = MENU + 0x5B
 MOUSE_THIRD_PERSON = 0xA10B4C
 ACTIVE = 0x1D2EA6
 
 
-def fix_camera_near_clip(memory, module):
-    """Use the pinned provider's 0.3 constant for the on-foot near plane."""
+def restore_camera_near_clip(memory, module):
+    """Restore the provider setting when reattaching to a previously patched game."""
     base = module["base"]
     address = base + ON_FOOT_NEAR_CLIP_LOAD
     opcode = b"\xf3\x0f\x10\x05"  # movss xmm0, dword ptr [absolute address]
-    original = struct.pack("<I", base + ON_FOOT_NEAR_CLIP_SETTING)
-    replacement = struct.pack("<I", base + ON_FOOT_NEAR_CLIP_CONSTANT)
+    setting = struct.pack("<I", base + ON_FOOT_NEAR_CLIP_SETTING)
+    legacy = struct.pack("<I", base + LEGACY_ON_FOOT_NEAR_CLIP_CONSTANT)
     instruction = memory.read(address, 8)
-    if (instruction not in (opcode + original, opcode + replacement)
-            or memory.read(base + ON_FOOT_NEAR_CLIP_CONSTANT, 4) != struct.pack("<f", 0.3)):
+    if instruction == opcode + setting:
+        return
+    if (instruction != opcode + legacy
+            or memory.read(base + LEGACY_ON_FOOT_NEAR_CLIP_CONSTANT, 4) != struct.pack("<f", 0.3)):
         raise RuntimeError("Unexpected Vice City first-person near clip instruction or constant")
-    if instruction == opcode + original:
-        memory.write_code(address + len(opcode), replacement)
+    memory.write_code(address + len(opcode), setting)
+    logger.info("Vice City on-foot first-person near clip restored to the mod setting.")
 
 
 class FirstPersonCamera:
@@ -541,9 +560,8 @@ class FirstPersonCamera:
                 self.bound = self.original = self.last_written = None
                 if self.mem.byte(module["base"] + ACTIVE) not in (0, 1):
                     raise RuntimeError("Invalid first-person camera flag")
-                fix_camera_near_clip(self.mem, module)
+                restore_camera_near_clip(self.mem, module)
                 self.bound = module
-                logger.info("Vice City on-foot first-person near clip set to 0.3.")
             if not can_control(Game(self.mem, zones=[]).snapshot()):
                 return False
             current = self.mem.unpack(PED_ZOOM_INDICATOR, "f")[0]

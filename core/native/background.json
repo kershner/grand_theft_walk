@@ -1,8 +1,8 @@
 {
   "format": 1,
   "protocol": 1,
-  "sha256": "38fde303ec34b3c699b5ba3472ffddf66938d0ee928f15cd154011feb218f076",
+  "sha256": "f5b2ff93b186ef984073b3f651689480e5c4033a47e834cc3a213954a634d3e4",
   "state_rva": 16216,
   "terrain_rva": 12288,
-  "radio_rva": 16264
+  "radio_rva": 16296
 }

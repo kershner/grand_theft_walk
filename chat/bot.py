@@ -425,9 +425,12 @@ class ChatBot:
                 self.announced_ending = identity
                 from chat.twitch import offline_title
                 return [offline_title(schedule.get('transition', schedule))]
-            if (schedule.get('final_stream') and self.warned_slot != identity
+            if (self.warned_slot != identity
                     and STREAM_WARNING_SECONDS - 60 < remaining <= STREAM_WARNING_SECONDS):
                 self.warned_slot = identity
+                if not schedule.get('final_stream'):
+                    title = get_game(schedule['next_game']).title
+                    return [f'Switching to {title} in 10 minutes!']
                 from streaming.obs import break_message
                 return ['The closing countdown starts in 10 minutes!  ' + break_message(
                     schedule['next_game'], schedule.get('final_stream', False))]
