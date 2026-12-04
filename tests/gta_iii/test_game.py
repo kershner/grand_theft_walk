@@ -2,12 +2,14 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
+from core import session
 from core.classic import main_pedestrian_network
 from core.files import sha256
 from core.saves import seed_checkpoint
 from games.gta_iii import game as iii
+from games.gta_iii import launch
 from tests.fixtures import MemoryFixture, classic_checkpoint as checkpoint
 
 
@@ -83,6 +85,39 @@ class PathTests(unittest.TestCase):
         self.assertEqual(graph.nodes[(0, 1)].position, (5, 10, 2))
         self.assertEqual(graph.nodes[(0, 1)].links, (((0, 2), True),))
         self.assertEqual(main_pedestrian_network(graph), {(0, 1), (0, 2)})
+
+
+class StartupTests(unittest.TestCase):
+    def test_managed_startup_loads_from_an_unfocused_main_menu(self):
+        memory = Mock()
+        memory.foreground.return_value = False
+        first = {"game_time_ms": 1000}
+        loaded = {"game_time_ms": 1600}
+        now = 0
+
+        def sleep(_):
+            nonlocal now
+            now += 1
+
+        with (
+            patch.object(session.time, 'monotonic', side_effect=lambda: now),
+            patch.object(session.time, 'sleep', side_effect=sleep),
+            patch.object(session, 'key_down') as key_down,
+            patch.object(launch, 'Game'),
+        ):
+            startup = launch.Startup(memory, 10)
+            startup.managed = True
+            startup.menu = Mock(return_value=launch.MAIN_MENU)
+            startup.free_roam = Mock(side_effect=[False, first, loaded])
+            startup.keys = Mock()
+            startup.wait_for_title(launch.MAIN_MENU, allow_background=startup.managed)
+            self.assertIs(startup.load_save(1), loaded)
+        self.assertEqual(memory.write.call_args_list, [
+            call(iii.MENU + 0x55C, struct.pack('<I', 1)),
+            call(iii.MENU + 0x548, struct.pack('<I', launch.LOAD)),
+        ])
+        startup.keys.tap.assert_not_called()
+        key_down.assert_not_called()
 
 
 class SeedTests(unittest.TestCase):

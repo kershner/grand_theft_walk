@@ -145,7 +145,12 @@ class ManagedGames:
             self.loading = None
             self.active = control
             self.walking(False)
-            self.focus(state.get('pid'))
+            try:
+                self.focus(state.get('pid'))
+            except RuntimeError:
+                if game != 'gta_iii' or not state.get('pid') or not state.get('background_control'):
+                    raise
+                logger.info('GTA III is ready with background input. Waiting for OBS capture.')
             return True
         if loading is None:
             timeout = self.params.get('STARTUP_TIMEOUT', 600)
@@ -157,7 +162,9 @@ class ManagedGames:
                 command = [*command, '--allow-other-games', '--wait-to-walk', '--timeout', str(timeout)]
             # These processes intentionally survive supervisor shutdown.
             child = subprocess.Popen(command, cwd=directory)
-            self.loading = control, child, time.monotonic() + timeout + 30
+            # The launcher also has up to 30 seconds to find its new process
+            # and up to 10 to close it after a failed startup.
+            self.loading = control, child, time.monotonic() + timeout + 45
         else:
             _, child, deadline = loading
             if child.poll() is not None:

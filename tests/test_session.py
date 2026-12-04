@@ -152,6 +152,15 @@ class LaunchTests(StateTestCase):
             self.launch()
         self.spawn.assert_not_called()
 
+    def test_failed_managed_startup_closes_only_the_game_it_launched(self):
+        self.startup.prepare.side_effect = RuntimeError('Startup timed out')
+        with self.assertRaisesRegex(RuntimeError, 'Startup timed out'):
+            self.launch('gta_iii', ['--wait-to-walk', '--allow-other-games'])
+        self.process.terminate.assert_called_once_with()
+        self.process.wait.assert_called_once_with(timeout=10)
+        self.memory.close.assert_called_once_with()
+        self.run.assert_not_called()
+
 
 class ModuleExportTests(StateTestCase):
     def test_relocated_and_decorated_exports_are_resolved(self):

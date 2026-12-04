@@ -48,7 +48,9 @@ def choose_save(prefix, valid_save, record=None):
 
 
 class StartupWait:
-    def wait_for_title(self, main_menu):
+    managed = False
+
+    def wait_for_title(self, main_menu, *, allow_background=False):
         def title_ready():
             if self.menu() == main_menu:
                 return True
@@ -56,7 +58,8 @@ class StartupWait:
                 self.last_skip = time.monotonic()
             return False
 
-        self.wait("Waiting for the game to reach its title screen...", title_ready)
+        self.wait("Waiting for the game to reach its title screen...", title_ready,
+                  allow_background=allow_background)
 
     def wait_for_free_roam(self):
         stable_at = time.monotonic()
@@ -69,7 +72,7 @@ class StartupWait:
 
         self.wait("Preparing the first normal save...", stable)
 
-    def wait(self, description, predicate):
+    def wait(self, description, predicate, *, allow_background=False):
         logger.info(description)
         background_at = None
         while time.monotonic() < self.deadline:
@@ -79,16 +82,20 @@ class StartupWait:
             if foreground and key_down("f12"):
                 raise RuntimeError("Startup cancelled with F12.")
             now = time.monotonic()
-            if not foreground:
+            if not foreground and not allow_background:
                 if background_at is None:
-                    logger.info("Startup paused while the game is in the background.")
-                else:
+                    if self.managed:
+                        logger.info("Waiting for the game window to get focus during startup.")
+                    else:
+                        logger.info("Startup paused while the game is in the background.")
+                elif not self.managed:
                     self.deadline += now - background_at
                 background_at = now
                 time.sleep(0.1)
                 continue
             if background_at is not None:
-                self.deadline += now - background_at
+                if not self.managed:
+                    self.deadline += now - background_at
                 background_at = None
                 logger.info("Resuming startup.")
             result = predicate()
@@ -197,33 +204,46 @@ def launch(game, startup_type, argv=None):
             arguments = sys.argv[1:] if argv is None else argv
             elevate([str(profile.source_dir / "launch.py"), *arguments, "--elevated"], ROOT)
             return
-        deadline = time.monotonic() + 30
-        while process.poll() is None and time.monotonic() < deadline:
-            if process.pid in list(game_pids(game)):
-                break
-            time.sleep(0.1)
-        else:
-            raise RuntimeError(f"{profile.title} failed to start.")
-        memory = open_memory(game, writable=True, pid=process.pid)
+        memory = None
         startup = None
+        prepared = False
         try:
-            startup = startup_type(memory, args.timeout)
-            path = startup.prepare(args.state_dir)
-            logger.info("Loaded and ready: %s", path)
-            if not args.prepare_only:
-                args.walk = not args.wait_to_walk
-                run(args, game, pid=process.pid)
-        finally:
             try:
-                world = getattr(startup, "world", None)
-                if world is not None and memory.alive():
-                    world.restore()
+                deadline = time.monotonic() + 30
+                while process.poll() is None and time.monotonic() < deadline:
+                    if process.pid in list(game_pids(game)):
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError(f"{profile.title} failed to start.")
+                memory = open_memory(game, writable=True, pid=process.pid)
+                startup = startup_type(memory, args.timeout)
+                startup.managed = args.wait_to_walk
+                path = startup.prepare(args.state_dir)
+                logger.info("Loaded and ready: %s", path)
+                prepared = True
+                if not args.prepare_only:
+                    args.walk = not args.wait_to_walk
+                    run(args, game, pid=process.pid)
             finally:
+                if memory is not None:
+                    try:
+                        world = getattr(startup, "world", None)
+                        if world is not None and memory.alive():
+                            world.restore()
+                    finally:
+                        try:
+                            if startup is not None:
+                                startup.keys.release()
+                        finally:
+                            memory.close()
+        finally:
+            if args.wait_to_walk and not prepared and process.poll() is None:
                 try:
-                    if startup is not None:
-                        startup.keys.release()
-                finally:
-                    memory.close()
+                    process.terminate()
+                    process.wait(timeout=10)
+                except (OSError, subprocess.TimeoutExpired):
+                    logger.exception("Could not close %s after startup failed.", profile.title)
 
 
 def validate_seconds(parser, seconds):

@@ -45,6 +45,22 @@ class ReadinessTests(StateTestCase):
         focus.assert_called_once_with(123)
         walking.assert_called_once_with(False)
 
+    def test_gta_iii_can_stage_capture_when_focus_is_denied(self):
+        games = launcher.ManagedGames({})
+        control = Mock()
+        control.snapshot.return_value = {'ready': True, 'pid': 123, 'background_control': True}
+        with (
+            patch.object(launcher, 'WalkerControl', return_value=control),
+            patch.object(games, 'walking'),
+            patch.object(games, 'focus', side_effect=RuntimeError('Could not activate game')),
+        ):
+            self.assertTrue(games.prepare('gta_iii'))
+            self.assertIs(games.active, control)
+            control.snapshot.return_value['background_control'] = False
+            control.game.id = 'gta_iii'
+            with self.assertRaisesRegex(RuntimeError, 'Could not activate game'):
+                games.prepare('gta_iii')
+
     def test_chat_exit_prevents_stream_start(self):
         with tempfile.TemporaryDirectory() as folder:
             child = Mock()

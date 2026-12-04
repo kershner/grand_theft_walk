@@ -54,13 +54,26 @@ class WaterMapTests(unittest.TestCase):
             self.assertIsNone(water.level(-675., -633.))
             self.assertEqual(water.level(-508., -578.), 0.)
 
-            profile.id = 'vice_city'
-            self.assertEqual(WaterMap(sensor).level(-675., -633.), 0.)
-            profile.id = 'gta_iii'
             path.write_bytes(b'\x00')
             with self.assertLogs('core.navigation', level='WARNING'):
                 fallback = WaterMap(sensor)
             self.assertEqual(fallback.level(-675., -633.), 0.)
+
+    def test_vice_city_grid_excludes_dry_land_inside_the_water_rectangle(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder) / 'data'
+            data.mkdir()
+            (data / 'water.dat').write_text('6,-3000,-3000,3000,3000\n', encoding='ascii')
+            blob = bytearray(21444)
+            struct.pack_into('<If', blob, 0, 1, 6.)
+            blob[5060 + 85 * 128 + 41] = 0x80  # Washington Beach at (275, -710).
+            (data / 'waterpro.dat').write_bytes(blob)
+            sensor = SimpleNamespace(mem=SimpleNamespace(
+                exe=data.parent / 'gta-vc.exe', profile=SimpleNamespace(id='vice_city')))
+
+            water = WaterMap(sensor)
+            self.assertIsNone(water.level(275., -710.))
+            self.assertEqual(water.level(1000., -710.), 6.)
 
 
 class GraphTests(StateTestCase):

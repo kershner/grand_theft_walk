@@ -386,7 +386,7 @@ class PedestrianGraph:
         )
 
 class WaterMap:
-    """Water surface facts, including III's lack of native water-hit flags."""
+    """Water surface levels from compiled cells or source boundaries."""
 
     GRID_SIZE = 128
     GRID_OFFSET = 4 + 48 * (4 + 16) + 64**2  # Count, heights, rectangles, coarse grid.
@@ -396,9 +396,12 @@ class WaterMap:
         self.sensor = sensor
         self.areas = []
         self.grid = self.grid_levels = None
+        game = sensor.mem.profile.id
+        # Vice City's engine shifts the water grid 400m west of III's grid.
+        self.grid_x_offset = 2448 if game == 'vice_city' else 2048
         try:
             data_dir = Path(sensor.mem.exe).parent / 'data'
-            if sensor.mem.profile.id == 'gta_iii':
+            if game in ('gta_iii', 'vice_city'):
                 self._load_grid(data_dir / 'waterpro.dat')
             for line in (data_dir / 'water.dat').read_text(encoding='ascii').splitlines():
                 fields = line.split(';')[0].strip().replace(',', ' ').split()
@@ -438,13 +441,13 @@ class WaterMap:
                 raise ValueError('Invalid water grid levels')
             self.grid, self.grid_levels = grid, levels
         except (OSError, ValueError) as error:
-            logger.warning('GTA III water grid unavailable, using water boundaries: %s', error)
+            logger.warning('Compiled water grid unavailable, using water boundaries: %s', error)
 
     def level(self, x, y):
         if self.grid is not None:
             # The compiled grid excludes inland cells, including dry tunnels
             # inside the broader rectangles in water.dat.
-            cell_x = math.floor((x + 2048) / 32)
+            cell_x = math.floor((x + self.grid_x_offset) / 32)
             cell_y = math.floor((y + 2048) / 32)
             if 0 <= cell_x < self.GRID_SIZE and 0 <= cell_y < self.GRID_SIZE:
                 index = self.grid[cell_x * self.GRID_SIZE + cell_y]

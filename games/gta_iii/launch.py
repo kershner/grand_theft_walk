@@ -57,8 +57,8 @@ class Startup(StartupWait):
             and state["health"] > 0 and state["player_state"] == 0) else False
 
     def load_save(self, slot):
-        if not self.mem.foreground() or self.menu() is None:
-            raise RuntimeError("Expected an active foreground menu before loading GTA III.")
+        if self.menu() != MAIN_MENU or (not self.managed and not self.mem.foreground()):
+            raise RuntimeError("Expected the GTA III main menu before loading the walker checkpoint.")
         self.mem.write(MENU + 0x55C, struct.pack("<I", slot))
         self.mem.write(MENU + 0x548, struct.pack("<I", LOAD))
         stable_at = stable_clock = None
@@ -74,14 +74,17 @@ class Startup(StartupWait):
                 stable_at, stable_clock = now, state["game_time_ms"]
             return state if now - stable_at >= 1 and state["game_time_ms"] - stable_clock >= 500 else False
 
-        return self.wait("Loading the normal GTA III walker checkpoint...", loaded)
+        return self.wait("Loading the normal GTA III walker checkpoint...", loaded,
+                         allow_background=self.managed)
 
     def prepare(self, state_dir):
         try:
             script = self.mem.exe.parent / "data/main.scm"
             if sha256(script) != SCRIPT_SHA256:
                 raise RuntimeError("Unsupported GTA III mission script")
-            self.wait_for_title(MAIN_MENU)
+            # The scheduled launch can detect the title and request a save load
+            # through the native menu even when Windows gives another app focus.
+            self.wait_for_title(MAIN_MENU, allow_background=self.managed)
             initialize_camera_provider(self.mem)
             self.world.patch(0x5F2D58, b"\x01")  # Native 30 FPS frame limiter.
             prefix = self.mem.read(SAVE_PREFIX, 260).split(b"\0", 1)[0].decode("mbcs")
