@@ -12,6 +12,7 @@ from core.missions import CommandVoting
 from core.radio import RANDOM_INTERVAL_SECONDS
 from core.runtime import (
     DIRECTIONS,
+    MAX_INPUT_AMOUNT,
     MODES,
     MOVEMENT_COMMANDS,
     UnsupportedCommandError,
@@ -27,13 +28,13 @@ from games import get_game
 HELP = {
     "walk": "!walk (!w) • Start walking.",
     "stop": "!stop (!s) • Stop walking.",
-    "left": "!left [1-100] (!l) • Turn left. Default: 1.",
-    "right": "!right [1-100] (!r) • Turn right. Default: 1.",
-    "up": "!up [1-100] (!u) • Look up. Default: 1.",
-    "down": "!down [1-100] (!d) • Look down. Default: 1.",
+    "left": f"!left [1-{MAX_INPUT_AMOUNT}] (!l) • Turn left. Default: 1.",
+    "right": f"!right [1-{MAX_INPUT_AMOUNT}] (!r) • Turn right. Default: 1.",
+    "up": f"!up [1-{MAX_INPUT_AMOUNT}] (!u) • Look up. Default: 1.",
+    "down": f"!down [1-{MAX_INPUT_AMOUNT}] (!d) • Look down. Default: 1.",
     "center": "!center • Level the view.",
-    "forward": "!forward [1-100] (!f) • Walk forward for N seconds. Default: 1.",
-    "back": "!back [1-100] (!b) • Walk backward for N seconds (free/explore). Default: 1.",
+    "forward": f"!forward [1-{MAX_INPUT_AMOUNT}] (!f) • Walk forward for N seconds. Default: 1.",
+    "back": f"!back [1-{MAX_INPUT_AMOUNT}] (!b) • Walk backward for N seconds (free/explore). Default: 1.",
     "drop": "!drop • Release a ledge (San Andreas).",
     "jump": "!jump (!j) • High jump. Must be on foot and grounded.",
     "respawn": "!respawn • 60-second respawn vote. !yes / !no; ties fail.",
@@ -133,6 +134,7 @@ class ChatBot:
         self.runtime_thread = None
         self.event_lock = threading.Lock()
         self.seen_events = set()
+        self.seen_respawn_proposal = None
         self.last_game_command = None
         self.water_session = None
         self.water_started = self.water_observed = self.water_dry_since = None
@@ -200,6 +202,7 @@ class ChatBot:
             session = state.get("session", state.get("pid", "controller"))
             if wait_for_announcement and self.announced_session != session:
                 return messages
+            messages.extend(self._automatic_respawn_vote(state))
             messages.extend(self._water_vote(state, time.monotonic() if now is None else now))
             events = state.get("missions", {}).get("events", [])
             for event in events:
@@ -271,6 +274,16 @@ class ChatBot:
         with self.event_lock:
             self.last_game_command = time.monotonic()
 
+    def _automatic_respawn_vote(self, state):
+        proposal = state.get('respawn_vote')
+        if not proposal or proposal['id'] == self.seen_respawn_proposal:
+            return []
+        reply = self._respawn_vote(None, state, proposal=proposal['id'])
+        if reply is None:
+            return []
+        self.seen_respawn_proposal = proposal['id']
+        return [f"{proposal['reason']} {reply}"]
+
     def _water_vote(self, state, now):
         session = state.get('session', state.get('pid', 'controller'))
         if session != self.water_session:
@@ -306,22 +319,29 @@ class ChatBot:
             if self.command_voting.vote.command == 'respawn':
                 self.water_vote_sent = True
             return []
+        reply = self._respawn_vote(None, state, water=True)
+        if reply is None:
+            return []
         self.water_vote_sent = True
-        return ['Two minutes swimming without a game command. ' + self._respawn_vote(None, state, automatic=True)]
+        return ['Two minutes swimming without a game command. ' + reply]
 
-    def _respawn_vote(self, viewer, state, *, automatic=False):
+    def _respawn_vote(self, viewer, state, *, water=False, proposal=None):
         session = state.get('session', state.get('pid', 'controller'))
 
         def apply_respawn(command, arguments):
-            if automatic:
+            if water:
                 current = self.control.snapshot()
                 if not current.get('in_water'):
                     return 'Automatic respawn cancelled: player is back on land.'
-            self.control.request(command, arguments, expected_session=session)
+            if proposal is not None:
+                if self.control.request(command, arguments, expected_session=session,
+                                        respawn_proposal=proposal) is None:
+                    return 'Automatic respawn cancelled: the navigation problem cleared.'
+            else:
+                self.control.request(command, arguments, expected_session=session)
             return 'Respawn requested.'
 
-        starter = 'automatic:respawn' if automatic else viewer
-        return self.command_voting.start('respawn', [], starter, 'Respawn the player',
+        return self.command_voting.start('respawn', [], viewer, 'Respawn the player',
                                          execute=apply_respawn, duration=60)
 
     def _reply(self, name, args, viewer="", *, activity=False):
@@ -365,7 +385,7 @@ class ChatBot:
                 len(args) == 1
                 and args[0].isascii()
                 and args[0].isdigit()
-                and 1 <= int(args[0]) <= 100
+                and 1 <= int(args[0]) <= MAX_INPUT_AMOUNT
             )
         elif name == "mode":
             valid = len(args) == 1 and args[0] in MODES

@@ -23,7 +23,7 @@ from core.files import NavigationHistory, read_state, write_state
 from core.missions import MissionSystem
 from core.radio import Radio
 from core.navigation import SmoothTurn, WaterMap, angle_delta
-from core.runtime import DEFAULTS, DIRECTIONS, MODES, control_request, read_controls, request_expired
+from core.runtime import DEFAULTS, DIRECTIONS, MAX_INPUT_AMOUNT, MODES, control_request, read_controls, request_expired
 from core.terrain import WalkingPilot, NativeTerrain, TerrainNavigator
 
 
@@ -78,7 +78,7 @@ class Walking:
         self.wedge_retry_at = 0.
 
     def steer(self, direction, mode, state, amount=1):
-        if type(amount) is not int or not 1 <= amount <= 100 or not can_control(state):
+        if type(amount) is not int or not 1 <= amount <= MAX_INPUT_AMOUNT or not can_control(state):
             return False
         self.set_mode(mode)
         if direction in ("left", "right"):
@@ -407,7 +407,7 @@ class Controller:
         self.respawn = Respawn(self.game, self.protection, self.session) if self.capabilities.respawn else None
         self.last_loop_respawn = float('-inf')
         self.no_progress = None
-        self.automatic_respawn_reason = None
+        self.respawn_vote = None
         self.world = backend.RuntimeChanges(mem) if self.capabilities.unlock_map else None
         self.display = backend.RuntimeChanges(mem) if self.capabilities.hide_hud else None
         self.peaceful = backend.RuntimeChanges(mem) if self.capabilities.peaceful else None
@@ -639,6 +639,7 @@ class Controller:
             updated=time.time(),
             capabilities=self.capabilities.report(),
             autosave=self.autosave.report() if self.autosave else {"supported": False},
+            respawn_vote=self.respawn_vote,
             camera=self.camera.report() if self.camera else {"supported": False},
             background=self.input.report() if self.input else {"enabled": False},
         )
@@ -708,18 +709,21 @@ class Controller:
             stalled = now - previous[0] >= NO_PROGRESS_SECONDS
         else:
             self.no_progress = None
-        loop = (pilot and pilot.loop_respawn and state.get('standing') and not in_water
-                and self.movement.jump_action is None)
+        loop = pilot and pilot.loop_respawn and not in_water
+        if not autonomous or not (stalled or loop):
+            self.respawn_vote = None
+            return None
+        # Keep the same proposal through briefly unsafe states such as recovery jumps.
         safe = (not state.get('in_air')
                 and (swimming or (on_foot and abs(state.get('vertical_speed', 0)) < .03)))
-        if (autonomous and safe and (stalled or loop)
+        if (safe and (stalled or (state.get('standing') and not recovering_jump))
                 and now - self.last_loop_respawn >= NO_PROGRESS_SECONDS):
-            self.automatic_respawn_reason = ('no progress beyond 8m for 120s' if stalled
-                                             else 'strongly confirmed navigation loop for at least 120s')
-            self.automatic_respawn_message = (
-                'Stuck!' if stalled else 'Going in circles!'
-            ) + ' Respawning at a random hospital...'
-            return dict(control_request(), session=self.session)
+            if self.respawn_vote is None:
+                self.respawn_vote = {
+                    'id': uuid.uuid4().hex,
+                    'reason': 'Stuck!' if stalled else 'Going in circles!',
+                }
+            return self.respawn_vote
         return None
 
     def _tick(self, now):
@@ -736,22 +740,19 @@ class Controller:
         if self.settings["quit"]:
             return False
         respawn_request = self.settings.get("respawn")
-        automatic = None
-        if self.respawn and not self.respawn.requested(respawn_request):
-            automatic = self.automatic_respawn(state, now)
-            respawn_request = automatic or respawn_request
+        approved_proposal = (respawn_request or {}).get('proposal')
+        eligible_vote = self.automatic_respawn(state, now) if self.respawn and not self.respawn.active else None
+        if approved_proposal and approved_proposal != (eligible_vote or {}).get('id'):
+            respawn_request = None
         respawn_pending = self.respawn and (self.respawn.active or self.respawn.requested(respawn_request))
         saving = self.autosave.tick(state, now, self.settings["autosave"] and not respawn_pending) if self.autosave else False
         self.radio.tick(self.settings.get('radio'), state, suspended=bool(respawn_pending))
         respawning = self.respawn and self.respawn.tick(respawn_request, state, now, saving=saving)
-        if automatic and self.respawn.last_request == automatic['id']:
-            self.last_loop_respawn = now
         if respawning:
-            if automatic:
-                logger.warning('Automatic random-hospital respawn: %s',
-                               self.automatic_respawn_reason)
-                self.missions.event(self.automatic_respawn_message)
-                self.no_progress = None
+            if respawn_request and approved_proposal and self.respawn.last_request == respawn_request['id']:
+                self.last_loop_respawn = now
+                self.missions.event(eligible_vote['reason'] + ' Respawning at a random hospital...')
+            self.respawn_vote = self.no_progress = None
             self.movement.stop()
             if self.jump:
                 self.jump.cancel()
@@ -774,7 +775,8 @@ class Controller:
             if isinstance(recovery_jump, dict) and self.jump.last_request == recovery_jump["id"]:
                 self.movement.recovery_jump_request = None
         if self.view:
-            self.view.tick(self.settings.get("view"), state, now, saving=saving)
+            self.view.tick(self.settings.get("view"), state, now, saving=saving,
+                           explore=self.settings['mode'] == 'explore' and not state.get('interior'))
         self.missions.tick(state, now, can_control(state), saving)
         if state.get("ready"):
             self.update_game(state, now, saving)

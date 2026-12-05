@@ -16,7 +16,7 @@ from core.controls import configure_window, key_down
 from core.files import write_state, read_state, state_exists
 from core.manager import component_status, validate_components
 from core.navigation import PedestrianGraph
-from core.runtime import DIRECTIONS, MODES, WalkerControl, configure_logging, queue_movement
+from core.runtime import DIRECTIONS, MAX_INPUT_AMOUNT, MODES, WalkerControl, configure_logging, queue_movement
 from core.winmemory import Memory, elevate, game_pids, process_mutex
 from games import ACTIVE_GAMES, ROOT, get_game
 
@@ -291,7 +291,8 @@ def main(argv=None):
                                            "autosave", "camera", "stop", "restart", "mode", "steer"),
                         nargs="?", default="status")
     parser.add_argument("value", nargs="?")
-    parser.add_argument("--amount", type=int, choices=range(1, 101), default=1, metavar="1-100")
+    parser.add_argument("--amount", type=int, choices=range(1, MAX_INPUT_AMOUNT + 1),
+                        default=1, metavar=f"1-{MAX_INPUT_AMOUNT}")
     parser.add_argument("--mode", choices=MODES)
     parser.add_argument("--walk", action="store_true")
     parser.add_argument("--seconds", type=float)

@@ -20,6 +20,7 @@ DEFAULT_STATE_DIR = get_game().state_dir
 PROTOCOL_VERSION = 1
 MODES = ("free", "explore")
 DIRECTIONS = {"left", "right", "forward", "back", "up", "down"}
+MAX_INPUT_AMOUNT = 20
 VIEW_COMMANDS = {"up", "down", "center"}
 MOVEMENT_COMMANDS = DIRECTIONS | {"walk", "stop", "jump", "drop", "center"}
 COMMAND_CAPABILITIES = {"up": "view", "down": "view", "center": "view",
@@ -74,6 +75,8 @@ def control_request(direction=None, amount=None):
 
 
 def queue_movement(settings, direction, amount=1):
+    if direction in DIRECTIONS and (type(amount) is not int or not 1 <= amount <= MAX_INPUT_AMOUNT):
+        raise ValueError(f"Use an amount from 1 to {MAX_INPUT_AMOUNT}.")
     if direction in {"jump", "drop"}:
         settings["jump"] = control_request("drop") if direction == "drop" else control_request()
         return
@@ -157,7 +160,7 @@ class WalkerControl:
             )
         return state
 
-    def request(self, name, args, expected_session=None):
+    def request(self, name, args, expected_session=None, *, respawn_proposal=None):
         with self.lock:
             state = self.snapshot()
             if not chat_ready(state):
@@ -172,7 +175,11 @@ class WalkerControl:
             if name in MOVEMENT_COMMANDS:
                 queue_movement(settings, name, int(args[0]) if args else 1)
             elif name == "respawn":
+                if respawn_proposal is not None and (state.get("respawn_vote") or {}).get("id") != respawn_proposal:
+                    return None
                 settings["respawn"] = dict(control_request(), session=state.get("session", state.get("pid", "controller")))
+                if respawn_proposal is not None:
+                    settings["respawn"]["proposal"] = respawn_proposal
             elif name == "radio":
                 if len(args) != 1 or args[0] not in ("on", "off", "next", "prev", "random"):
                     raise ValueError("Use !radio <on|off|next|prev|random>.")

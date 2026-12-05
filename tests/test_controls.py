@@ -85,7 +85,7 @@ class ViewControlTests(StateTestCase):
 
     def test_center_uses_live_pitch_and_replaces_pending_looks(self):
         for pitch in (-0.7, 0.7):
-            self.view.tick(control_request("up", 100), self.state, 0)
+            self.view.tick(control_request("up", 20), self.state, 0)
             self.state["camera_pitch"] = pitch
             self.keys.look.side_effect = lambda pixels: self.state.update(
                 camera_pitch=self.state["camera_pitch"] - pixels * 0.005
@@ -96,6 +96,25 @@ class ViewControlTests(StateTestCase):
             self.assertLessEqual(abs(self.state["camera_pitch"]), 0.02)
             self.assertFalse(self.view.centering)
             self.assertEqual(self.view.pending, 0)
+
+    def test_explore_centers_periodically_and_defers_to_manual_look(self):
+        self.state['camera_pitch'] = .7
+        self.view.tick(None, self.state, 0, explore=True)
+        self.view.tick(None, self.state, 29, explore=True)
+        self.assertFalse(self.view.centering)
+        self.view.tick(None, self.state, 30, explore=True)
+        self.assertTrue(self.view.centering)
+        look = control_request('up')
+        self.view.tick(look, self.state, 31, explore=True)
+        self.assertFalse(self.view.centering)
+        for step in range(621, 1220):
+            self.view.tick(look, self.state, step / 20, explore=True)
+        self.assertFalse(self.view.centering)
+        self.view.tick(look, self.state, 61, explore=True)
+        self.assertTrue(self.view.centering)
+        self.view.tick(look, self.state, 62)
+        self.assertFalse(self.view.centering)
+        self.assertIsNone(self.view.next_center_at)
 
 
 class HighJumpTests(StateTestCase):
@@ -311,7 +330,7 @@ class ControllerRespawnTests(StateTestCase):
                      identity='cj', position=dict(x=10, y=20, z=30), vertical_speed=-.00025)
         for now in range(120):
             self.assertIsNone(controller.automatic_respawn(state, now))
-        self.assertEqual(controller.automatic_respawn(state, 120)['session'], 'session')
+        self.assertEqual(controller.automatic_respawn(state, 120)['reason'], 'Stuck!')
         controller.last_loop_respawn = 120
         self.assertIsNone(controller.automatic_respawn(state, 121))
 
@@ -344,16 +363,17 @@ class ControllerRespawnTests(StateTestCase):
     def test_suspends_healing_autosave_and_input_until_player_respawns(self):
         self.check_respawn(automatic=False)
 
-    def test_confirmed_loop_uses_the_same_respawn_flow_once(self):
+    def test_confirmed_loop_waits_for_vote_approval(self):
         self.check_respawn(automatic=True)
 
-    def test_stuck_recovery_announces_respawn_once(self):
+    def test_stuck_recovery_waits_for_vote_approval(self):
         self.check_respawn(automatic=True, stalled=True)
 
     def test_automatic_respawn_excludes_manual_control_unsafe_states_and_cooldown(self):
         controller = Controller.__new__(Controller)
         controller.session = 'session'
         controller.respawn = Mock()
+        controller.respawn_vote = None
         controller.settings = dict(walking=True, mode='explore')
         controller.last_loop_respawn = float('-inf')
         controller.movement = SimpleNamespace(pilot=SimpleNamespace(loop_respawn=True),
@@ -361,7 +381,7 @@ class ControllerRespawnTests(StateTestCase):
         state = dict(ready=True, foreground=True, health=100, player_state=0,
                      paused=False, cutscene=False, controls_disabled=False, in_vehicle=False,
                      standing=True, in_air=False, interior=0)
-        self.assertEqual(controller.automatic_respawn(state, 100)['session'], 'session')
+        self.assertEqual(controller.automatic_respawn(state, 100)['reason'], 'Going in circles!')
         for field, value in (('paused', True), ('cutscene', True), ('in_vehicle', True),
                              ('in_air', True), ('standing', False), ('interior', 1)):
             self.assertIsNone(controller.automatic_respawn(dict(state, **{field: value}), 100), field)
@@ -409,7 +429,7 @@ class ControllerRespawnTests(StateTestCase):
             state['position']['x'] = 2. if now % 20 < 3 else 0.
             state['heading'] = now * .1
             self.assertIsNone(controller.automatic_respawn(state, now))
-        self.assertEqual(controller.automatic_respawn(state, 120)['session'], 'session')
+        self.assertEqual(controller.automatic_respawn(state, 120)['reason'], 'Stuck!')
 
     def test_swimming_away_resets_inactivity_timer(self):
         controller, state = self.stationary_controller()
@@ -514,10 +534,19 @@ class ControllerRespawnTests(StateTestCase):
                     controller.movement.manual_turn = 0
                     controller.movement.manual_direction = None
                     write_state(controller.control_path, controller.settings)
-                else:
-                    req = dict(control_request(), session=controller.session)
-                    write_state(controller.control_path, dict(controller.settings, respawn=req))
-                self.assertTrue(controller.tick(10))
+                    self.assertTrue(controller.tick(10))
+                    proposal = controller.respawn_vote
+                    self.assertEqual(proposal['reason'], 'Stuck!' if stalled else 'Going in circles!')
+                    self.assertTrue(controller.tick(10.1))
+                    self.assertEqual(controller.respawn_vote, proposal)
+                    game.kill_player.assert_not_called()
+                    self.assertTrue(autosave.tick.call_args.args[2])
+                    controller.update_game.reset_mock()
+                req = dict(control_request(), session=controller.session)
+                if automatic:
+                    req['proposal'] = proposal['id']
+                write_state(controller.control_path, dict(controller.settings, respawn=req))
+                self.assertTrue(controller.tick(10.2))
                 self.assertEqual(autosave.tick.call_args.args[2], False)
                 controller.update_game.assert_not_called()
                 controller.jump.cancel.assert_called()
@@ -571,12 +600,12 @@ class ClassicTurningTests(StateTestCase):
                         self.walking.stop()
                         self.keys.reset_mock()
                         self.state["camera_heading"] = 0
-                        self.assertTrue(self.walking.steer(direction, "free", self.state, 25))
+                        self.assertTrue(self.walking.steer(direction, "free", self.state, 20))
                         for step in range(720):
                             self.tick(step / 120)
                         multiplier = getattr(backend, "TURN_MULTIPLIER", 1)
                         gain = .2 if backend is vc else .31334 if backend is sa else .1
-                        self.assertAlmostEqual(self.state["camera_heading"], sign * math.radians(25 * 10 * multiplier * gain))
+                        self.assertAlmostEqual(self.state["camera_heading"], sign * math.radians(20 * 10 * multiplier * gain))
                         self.assertEqual(self.walking.manual_turn, 0)
                         self.assertLessEqual(max(abs(c.args[0]) for c in self.keys.turn.call_args_list), 8)
                         self.keys.set.assert_not_called()

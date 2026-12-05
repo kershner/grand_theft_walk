@@ -182,10 +182,10 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
                     settings = self.control()
                     settings["walking"] = walking
                     self.write("control", settings)
-                    self.command(f"{alias} 100")
+                    self.command(f"{alias} 20")
                     self.assertEqual(self.control()["walking"], walking)
                     self.assertEqual(self.control()["steering"]["direction"], direction)
-                    self.assertEqual(self.control()["steering"]["amount"], 100)
+                    self.assertEqual(self.control()["steering"]["amount"], 20)
         self.command("f")
         self.assertEqual(self.control()["steering"]["amount"], 1)
         self.assertEqual(self.client.get("/chat").json["messages"], [])
@@ -203,7 +203,7 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
                 self.write("control", settings)
                 for command, direction, amount in (
                     ("up", "up", 1),
-                    ("u 100", "up", 100),
+                    ("u 20", "up", 20),
                     ("down 10", "down", 10),
                     ("d", "down", 1),
                     ("center", "center", 1),
@@ -218,7 +218,7 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
         self.assertEqual(self.client.get("/chat").json["messages"], [])
         expected = self.control()
         with self.assertLogs("chat.bot", level="WARNING"):
-            for command in ("up 0", "down 101", "center 5", "up nope"):
+            for command in ("up 0", "down 21", "center 5", "up nope"):
                 self.command(command)
                 self.assertEqual(self.control(), expected)
 
@@ -250,6 +250,27 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
         callback()
         self.assertEqual(self.control()["respawn"], request)
         self.assertTrue(any("Vote passed! (2-0)" in message for message in self.client.get("/chat").json["messages"]))
+
+    def test_automatic_respawn_requires_a_yes_vote_and_a_current_proposal(self):
+        before = self.control()
+        for proposal, vote_yes, clear in (('first', False, False), ('second', True, True), ('third', True, False)):
+            with self.subTest(proposal=proposal):
+                self.write('state', dict(self.state, respawn_vote={'id': proposal, 'reason': 'Stuck!'}))
+                chat = self.client.get('/chat').json
+                self.assertIn('Stuck! Vote started!', chat['messages'][-1])
+                self.assertIn('(Yes: 0 | No: 0)', chat['messages'][-1])
+                self.assertEqual(self.control(), before)
+                if vote_yes:
+                    self.command('yes')
+                if clear:
+                    self.write('state', self.state)
+                self.timer.call_args.args[1]()
+                messages = self.client.get(f"/chat?after={chat['cursor']}").json['messages']
+                self.assertFalse(any('Vote started!' in message for message in messages))
+                if not vote_yes or clear:
+                    self.assertEqual(self.control(), before)
+                else:
+                    self.assertEqual(self.control()['respawn']['proposal'], proposal)
 
 
     def test_offline_stale_and_loading_do_not_write(self):
@@ -290,7 +311,7 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
         with self.assertLogs("chat.bot", level="WARNING"):
             for command in (
                 "l 0",
-                "r 101",
+                "r 21",
                 "f nope",
                 "b -1",
                 "f 1.5",
@@ -302,7 +323,7 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
                 self.assertEqual(self.control(), self.settings)
         self.assertEqual(self.client.get("/chat").json["messages"], [])
         self.command("help f")
-        self.assertIn("!forward [1-100]", self.client.get("/chat").json["messages"][0])
+        self.assertIn("!forward [1-20]", self.client.get("/chat").json["messages"][0])
 
 
     def test_partial_backend_rejects_jump_and_camera_before_writing_or_starting_votes(self):

@@ -16,12 +16,13 @@ import keyboard
 
 from core.files import read_json, sha256
 from core.navigation import SmoothTurn
-from core.runtime import request_expired
+from core.runtime import MAX_INPUT_AMOUNT, request_expired
 from core.winmemory import k32, module_export
 
 
 logger = logging.getLogger(__name__)
 MOUSE_UNITS_PER_STEP = 10
+EXPLORE_CENTER_INTERVAL = 30
 JUMP_SPEED = 2.0  # Default takeoff speed; San Andreas calibrates for its own physics.
 
 
@@ -164,13 +165,21 @@ class ViewControl:
         self.look_multiplier = look_multiplier
         self.turn = SmoothTurn()
         self.last_request = None
+        self.next_center_at = None
         self.cancel()
 
     def cancel(self):
         self.pending = 0
         self.centering = False
+        self.automatic_centering = False
         self.center_deadline = 0.0
         self.turn.reset()
+
+    def center(self, now, *, automatic=False):
+        self.cancel()
+        self.centering = True
+        self.automatic_centering = automatic
+        self.center_deadline = now + 8
 
     def accept_request(self, request, now):
         if not isinstance(request, dict) or request.get("id") == self.last_request:
@@ -181,20 +190,32 @@ class ViewControl:
         direction = request.get("direction")
         amount = request.get("amount", 1)
         if direction == "center":
-            self.cancel()
-            self.centering = True
-            self.center_deadline = now + 8
-        elif direction in ("up", "down") and type(amount) is int and 1 <= amount <= 100:
+            self.center(now)
+        elif direction in ("up", "down") and type(amount) is int and 1 <= amount <= MAX_INPUT_AMOUNT:
             self.centering = False
+            self.automatic_centering = False
             self.pending += (
                 (-1 if direction == "up" else 1) * amount * MOUSE_UNITS_PER_STEP
             )
+        else:
+            return False
+        return True
 
-    def tick(self, request, state, now, saving=False):
+    def tick(self, request, state, now, saving=False, *, explore=False):
+        if not explore:
+            self.next_center_at = None
+            if self.automatic_centering:
+                self.cancel()
         if not can_control(state) or saving:
             self.cancel()
             return
-        self.accept_request(request, now)
+        manual = self.accept_request(request, now)
+        if explore:
+            if manual or self.next_center_at is None:
+                self.next_center_at = now + EXPLORE_CENTER_INTERVAL
+            elif now >= self.next_center_at and not (self.pending or self.centering):
+                self.center(now, automatic=True)
+                self.next_center_at = now + EXPLORE_CENTER_INTERVAL
         if self.centering:
             pitch = state.get("camera_pitch")
             if pitch is None or abs(pitch) <= 0.02 or now >= self.center_deadline:
