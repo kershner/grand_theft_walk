@@ -203,10 +203,14 @@ class ProbeTests(unittest.TestCase):
 
         pilot = WalkingPilot(SimpleNamespace(enabled=False))
         facing = 0.
-        for turn in range(6):
-            pilot.avoid_water((0., 0., 2.), facing, turn * 3.)
-            self.assertLessEqual(abs(angle_delta(pilot.course, facing)), math.pi / 6 + 1e-9)
-            facing = pilot.course
+        angles = (20, 40, 23, 38, 22, 36)
+        with patch('core.terrain.random.uniform', side_effect=map(math.radians, angles)) as draw:
+            for turn, degrees in enumerate(angles):
+                pilot.avoid_water((0., 0., 2.), facing, turn * 3.)
+                self.assertAlmostEqual(math.degrees(angle_delta(pilot.course, facing)), -degrees)
+                facing = pilot.course
+        self.assertEqual(draw.call_count, len(angles))
+        draw.assert_called_with(math.radians(20), math.radians(40))
 
     def test_verified_escape_updates_one_retreat_record(self):
         terrain = SimpleNamespace(enabled=True,
@@ -316,10 +320,9 @@ class ProbeTests(unittest.TestCase):
             bearings.append(facing)
             pilot.avoid_water((0., 0., 1.), facing, index * 3.)
             facing = pilot.course
-        # After the first retreat, every failed probe advances another 30
-        # degrees, rather than reversing back into previously failed arcs.
+        # After the first retreat, successive turns keep sweeping for an exit.
         for before, after in zip(bearings[3:], bearings[4:]):
-            self.assertAlmostEqual(angle_delta(after, before), -math.pi / 6)
+            self.assertTrue(-40 <= math.degrees(angle_delta(after, before)) <= -20)
         self.assertEqual(pilot.route_changes, 1)
 
     def test_probe_is_invalid_after_motion_turn_timeout_or_clock_reset(self):

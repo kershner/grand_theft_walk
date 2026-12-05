@@ -24,6 +24,12 @@ HEADER = struct.Struct('<7I')
 RAY = struct.Struct('<6fII6fI')
 MAX_RAYS = 64
 MAX_RAY_SPAN = 16.0  # Each native query rejects larger coordinate spans.
+MIN_RECOVERY_TURN = math.radians(20)
+MAX_RECOVERY_TURN = math.radians(40)
+
+
+def short_recovery_angle():
+    return random.uniform(MIN_RECOVERY_TURN, MAX_RECOVERY_TURN)
 
 
 class NativeTerrain:
@@ -303,7 +309,7 @@ class WalkingPilot:
             self.abandoned_courses = deque(maxlen=24)
             self.journey_time = self.journey_distance = 0.
             self.route_history = deque()
-            self.route_cells = defaultdict(dict)
+            self.route_cells = defaultdict(deque)
             self.last_route_change_time = self.last_route_change_distance = float('-inf')
             self.route_changes = 0
         self.journey_observed_at = None
@@ -375,7 +381,7 @@ class WalkingPilot:
                 self.abandoned_courses = deque(metadata.get('abandoned_courses', ()), maxlen=24)
                 for row in rows:
                     self.route_history.append(row)
-                    self.route_cells[self.route_cell(row[1])][row[2]] = row
+                    self.route_cells[self.route_cell(row[1])].append(row)
                 if not displaced:
                     self.course = self.forward_heading = metadata.get('course', metadata.get('forward_heading'))
                 self.history.event('controller_attached', {'resumed_points': len(rows),
@@ -413,18 +419,19 @@ class WalkingPilot:
         history = self.route_history
         while history and (self.journey_time - history[0][0] > 3600 or len(history) >= 12000):
             row = history.popleft()
-            bucket = self.route_cells[self.route_cell(row[1])]
-            del bucket[row[2]]
+            cell = self.route_cell(row[1])
+            bucket = self.route_cells[cell]
+            # Each cell stores samples in the same order as the full history.
+            bucket.popleft()
             if not bucket:
-                del self.route_cells[self.route_cell(row[1])]
+                del self.route_cells[cell]
         if not history or self.route_boundary:
             self.route_boundary = False
-            if history:
-                self.journey_distance += .001  # Unique index across non-walked boundaries.
-            history.append((self.journey_time, position, self.journey_distance, None))
-            self.route_cells[self.route_cell(position)][self.journey_distance] = history[-1]
+            row = (self.journey_time, position, self.journey_distance, None)
+            history.append(row)
+            self.route_cells[self.route_cell(position)].append(row)
             if self.history and self.history_session:
-                self.record_sample(history[-1])
+                self.record_sample(row)
             return False
         previous = history[-1]
         step = math.dist(position[:2], previous[1][:2])
@@ -437,7 +444,7 @@ class WalkingPilot:
         for x in range(cx - 1, cx + 2):
             for y in range(cy - 1, cy + 2):
                 for z in range(cz - 1, cz + 2):
-                    for row in self.route_cells.get((x, y, z), {}).values():
+                    for row in self.route_cells.get((x, y, z), ()):
                         when, point, walked, bearing = row
                         if (self.journey_time - when < 90 or self.journey_distance - walked < 120
                                 or bearing is None or abs(position[2] - point[2]) > 2.5
@@ -464,7 +471,7 @@ class WalkingPilot:
             self.repeated_distance = 0.
         row = (self.journey_time, position, self.journey_distance, direction)
         history.append(row)
-        self.route_cells[self.route_cell(position)][self.journey_distance] = row
+        self.route_cells[self.route_cell(position)].append(row)
         if self.history and self.history_session:
             self.record_sample(row)
         span = self.journey_distance - self.repeat_started_distance
@@ -566,7 +573,8 @@ class WalkingPilot:
         # Revisited paths use the same small adjustment as ordinary recovery.
         # Leave further obstacle handling to movement feedback, without a
         # separate right-angle or reversal fallback.
-        candidates = [facing + side * math.pi / 6 for side in (-1, 1)]
+        turn = short_recovery_angle()
+        candidates = [facing + side * turn for side in (-1, 1)]
         ranked = [(score(bearing), bearing) for bearing in candidates]
         self.course = self.forward_heading = min(ranked)[1]
         self.route_changes += 1
@@ -698,10 +706,6 @@ class WalkingPilot:
         self.water_status = 'hazard' if hazard else 'clear'
         return hazard
 
-    def recovery_course(self, facing, travel_heading=None):
-        side = self.episode.side if self.episode and self.episode.side is not None else -1
-        return travel_heading if travel_heading is not None else facing + side * math.pi / 6
-
     def corridor_clear(self, probe, now, length):
         """Tri-state dry support and collision check for one fixed probe."""
         start = self.terrain.ground(*probe.position, now, samples=probe.samples)
@@ -746,7 +750,9 @@ class WalkingPilot:
              and math.dist(p[:2], position[:2]) < 25 and abs(p[2] - position[2]) < 3), maxlen=12)
         self.water_encounters.append((position, facing, now))
         self.wall_following = False
-        self.course = self.recovery_course(facing)
+        turn = short_recovery_angle()
+        side = self.episode.side if self.episode and self.episode.side is not None else -1
+        self.course = facing + side * turn
         if len(self.water_encounters) == 3:
             # Prefer the approach we actually walked, before the first hazard.
             first = self.water_encounters[0][0]
@@ -781,7 +787,9 @@ class WalkingPilot:
                                 for _, p, _ in self.journey if abs(p[2] - position[2]) <= 2.5)
                     return (failed, round(abs(angle_delta(bearing, facing)), 6),
                             reuse, abs(angle_delta(bearing, retreat)))
-                bearings = sorted((facing + i * math.pi / 6 for i in range(12)), key=score)
+                bearings = [facing + i * math.pi / 6 for i in range(-5, 7) if abs(i) != 1]
+                bearings.extend((facing - turn, facing + turn))
+                bearings.sort(key=score)
                 self.water_escape = [TerrainProbe(position, h, now) for h in bearings]
             self.water_retreats.append((position, self.course, now))
             self.route_changes += 1
@@ -906,11 +914,6 @@ class WalkingPilot:
         if self.episode is None:
             self.episode = RecoveryEpisode(position, self.forward_heading, self.journey_time)
         episode = self.episode
-        if event == 'sliding' and self.walking_speed.travel_heading is not None:
-            episode.side = 1 if angle_delta(self.walking_speed.travel_heading, facing) > 0 else -1
-        elif episode.side is None:
-            # Choose once for this obstacle, not again on every retry or jump.
-            episode.side = random.choice((-1, 1))
         sliding = event == 'sliding'
         if episode.cycle_at is not None and self.journey_time - episode.cycle_at >= 12:
             self.reset_recovery_cycle()
@@ -928,8 +931,17 @@ class WalkingPilot:
         if sliding or abs(angle_delta(self.course, self.forward_heading)) < .35:
             self.blocked_forward_position = position
         self.request_jump = event == 'blocked' and can_jump and episode.attempts == 1
-        self.course = (self.course if self.request_jump else
-                       self.recovery_course(facing, self.walking_speed.travel_heading if sliding else None))
+        if not self.request_jump:
+            travel_heading = self.walking_speed.travel_heading if sliding else None
+            if travel_heading is not None:
+                episode.side = 1 if angle_delta(travel_heading, facing) > 0 else -1
+                self.course = travel_heading
+            else:
+                if episode.side is None:
+                    episode.side = random.choice((-1, 1))
+                elif event == 'blocked' and episode.attempts == 3:
+                    episode.side = -episode.side
+                self.course = facing + episode.side * short_recovery_angle()
         if self.history and self.history_session:
             self.history.event('stall_recovery' if event == 'blocked' else 'wall_sliding' if sliding else 'slow_movement',
                 dict(position=position, action='jump' if self.request_jump else 'turn',
@@ -1037,7 +1049,7 @@ class WalkingPilot:
             self.episode = None
             self.phase = 'walking'
         detouring = abs(angle_delta(self.course, self.forward_heading)) > .05
-        large_return = abs(angle_delta(self.forward_heading, self.course)) > math.pi / 6 + 1e-6
+        large_return = abs(angle_delta(self.forward_heading, self.course)) > MAX_RECOVERY_TURN + 1e-6
         if (not self.water_turn and detouring and large_return
                 and self.distance_since_recovery >= 3 and normal_speed):
             # A working detour becomes the new course. Returning to stale

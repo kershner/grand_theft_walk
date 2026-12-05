@@ -141,3 +141,34 @@ class NavigationBoundaryTests(StateTestCase):
             displaced.sync_history(state)
             self.assertIsNone(displaced.course)
             self.assertTrue(displaced.route_history)
+
+    def test_handoff_expires_route_samples_with_the_same_distance_independently(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from core.files import NavigationHistory
+        from core.terrain import WalkingPilot
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'navigation'
+            history = NavigationHistory(path)
+            history.start('123')
+            first = (1., (1., 0., 0.), 100., (1., 0.))
+            second = (2., (4., 0., 0.), 100., (1., 0.))
+            history.sample(first)
+            history.sample(second)
+            history.flush({'journey_time': 2., 'journey_distance': 100.}, force=True)
+
+            terrain = SimpleNamespace(enabled=False, sensor=Mock(), water=None)
+            pilot = WalkingPilot(terrain, history=NavigationHistory(path))
+            pilot.sync_history(dict(pid=123, identity='one', position=dict(x=4., y=0., z=0.)))
+            cell = pilot.route_cell(second[1])
+            self.assertEqual(list(pilot.route_history), [first, second])
+
+            pilot.journey_time = 3601.5
+            pilot.repeated_route((7., 0., 0.))
+            self.assertEqual(pilot.route_history[0], second)
+            self.assertEqual(list(pilot.route_cells[cell]), [second])
+
+            pilot.journey_time = 3602.5
+            pilot.repeated_route((7., 0., 0.))
+            self.assertNotIn(second, pilot.route_history)
+            self.assertNotIn(cell, pilot.route_cells)

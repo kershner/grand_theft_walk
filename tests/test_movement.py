@@ -352,21 +352,23 @@ class ExplorationTests(StateTestCase):
             changed = pilot.replan_if_looping((0., 0., 0.), 0., step / 2)
         self.assertTrue(changed)
         self.assertGreater(abs(pilot.course), .1)
-        self.assertAlmostEqual(abs(pilot.course), math.pi / 6)
+        self.assertTrue(20 <= abs(math.degrees(pilot.course)) <= 40)
         pilot.abandoned_courses.extend(((0., 0., 0.), step * math.pi / 6, pilot.journey_time)
                                        for step in range(-3, 4))
         pilot.repeated_route = Mock(return_value=True)
         self.assertTrue(pilot.replan_if_looping((0., 0., 0.), 0., 61))
-        self.assertAlmostEqual(abs(angle_delta(pilot.course, 0.)), math.pi / 6)
+        self.assertTrue(20 <= abs(math.degrees(pilot.course)) <= 40)
 
-    def test_route_novelty_does_not_force_a_large_turn(self):
+    @patch('core.terrain.random.uniform', return_value=math.radians(39))
+    def test_route_novelty_does_not_force_a_large_turn(self, draw):
         pilot = WalkingPilot(self.terrain)
         pilot.course = pilot.forward_heading = 0.
         pilot.repeated_route = Mock(return_value=True)
         # Dense history on the left used to outweigh the much smaller turn.
         pilot.route_history.extend((0., (-4., 2., 0.), 0., None) for _ in range(100))
         self.assertTrue(pilot.replan_if_looping((0., 0., 0.), 0., 0.))
-        self.assertAlmostEqual(abs(angle_delta(pilot.course, 0.)), math.pi / 6)
+        self.assertAlmostEqual(abs(angle_delta(pilot.course, 0.)), math.radians(39))
+        draw.assert_called_once_with(math.radians(20), math.radians(40))
 
     def test_detour_does_not_restore_old_heading_after_jump(self):
         for facing in (.7402316312, -.7402316312):
@@ -412,38 +414,38 @@ class ExplorationTests(StateTestCase):
             pilot.reset()
             pilot.water_ahead = Mock(return_value=True)
             water_course, moving, _ = pilot.tick(self.state, 4)
-            self.assertAlmostEqual(angle_delta(water_course, facing), -math.pi / 6)
-            self.assertAlmostEqual(abs(angle_delta(stall_course, facing)), math.pi / 6)
+            self.assertTrue(-40 <= math.degrees(angle_delta(water_course, facing)) <= -20)
+            self.assertTrue(20 <= abs(math.degrees(angle_delta(stall_course, facing))) <= 40)
             self.assertFalse(moving)
             self.assertFalse(pilot.request_jump)
 
-    def test_recovery_randomizes_once_per_obstacle_and_keeps_side_across_retries(self):
+    def test_recovery_draws_a_new_angle_and_switches_sides_if_still_blocked(self):
         pilot = WalkingPilot(self.terrain)
         pilot.course = pilot.forward_heading = 0.
-        with patch('core.terrain.random.choice', side_effect=(-1, 1)) as choose:
-            for expected in (-1, 1):
-                pilot.episode = None
-                pilot.course = 0.
-                for now in (0., 4., 8., 20.):
-                    pilot.journey_time = now
-                    pilot.recover((0., 0., 0.), 0., now, 'blocked', can_jump=True)
-                    self.assertEqual(pilot.episode.side, expected)
-                    self.assertAlmostEqual(pilot.course, 0. if now == 0. else expected * math.pi / 6)
-            self.assertEqual(choose.call_count, 2)
+        with (patch('core.terrain.random.choice', return_value=-1) as choose,
+              patch('core.terrain.random.uniform', side_effect=map(math.radians, (21, 38))) as draw):
+            for now, expected in ((0., 0), (4., -21), (8., 38)):
+                pilot.journey_time = now
+                pilot.recover((0., 0., 0.), 0., now, 'blocked', can_jump=True)
+                self.assertAlmostEqual(math.degrees(pilot.course), expected)
+            choose.assert_called_once_with((-1, 1))
+            self.assertEqual(draw.call_count, 2)
 
     def test_measured_wall_slide_overrides_random_recovery_side(self):
         for side in (-1, 1):
             pilot = WalkingPilot(self.terrain)
             pilot.course = pilot.forward_heading = 0.
-            with patch('core.terrain.random.choice', return_value=-side) as choose:
+            with (patch('core.terrain.random.choice', return_value=-side) as choose,
+                  patch('core.terrain.random.uniform', return_value=math.radians(25)) as draw):
                 pilot.recover((0., 0., 0.), 0., 0., 'blocked', can_jump=False)
                 pilot.walking_speed.travel_heading = side * .4
                 pilot.recover((0., 0., 0.), 0., 4., 'sliding', can_jump=False)
                 self.assertAlmostEqual(pilot.course, side * .4)
                 self.assertEqual(pilot.episode.side, side)
-                pilot.recover((0., 0., 0.), 0., 8., 'blocked', can_jump=False)
-                self.assertAlmostEqual(pilot.course, side * math.pi / 6)
                 choose.assert_called_once()
+                draw.assert_called_once()
+                pilot.recover((0., 0., 0.), 0., 8., 'blocked', can_jump=False)
+                self.assertAlmostEqual(pilot.course, side * math.radians(25))
 
     def test_water_detour_retires_the_original_wet_course(self):
         pilot = WalkingPilot(self.terrain)
@@ -478,7 +480,7 @@ class ExplorationTests(StateTestCase):
         for now, facing in ((12, 0.), (22, math.pi / 2), (32, math.pi)):
             pilot.avoid_water((0., 0., 0.), facing, now)
         self.assertEqual(pilot.route_change_reason, 'repeated water avoidance')
-        self.assertAlmostEqual(abs(angle_delta(pilot.course, math.pi)), math.pi / 6)
+        self.assertTrue(20 <= abs(math.degrees(angle_delta(pilot.course, math.pi))) <= 40)
         self.assertTrue(pilot.water_turn)
         self.assertEqual(pilot.route_changes, 1)
 
@@ -497,11 +499,12 @@ class ExplorationTests(StateTestCase):
         pilot.course = pilot.forward_heading = 0.
         # The approach lies behind; the nearby dry exit has already been walked.
         pilot.journey.extend((t, (0., float(t) - 12, 0.), float(t)) for t in range(13))
-        for now in (0., 10., 20.):
-            pilot.avoid_water((0., 0., 0.), 0., now)
+        with patch('core.terrain.random.uniform', return_value=math.radians(35)):
+            for now in (0., 10., 20.):
+                pilot.avoid_water((0., 0., 0.), 0., now)
         pilot.corridor_clear = lambda probe, now, length: abs(angle_delta(probe.heading, 0.)) >= math.pi / 6 - 1e-6
         pilot.dry_escape((0., 0., 0.), 20.)
-        self.assertAlmostEqual(abs(angle_delta(pilot.course, 0.)), math.pi / 6)
+        self.assertAlmostEqual(abs(angle_delta(pilot.course, 0.)), math.radians(35))
 
     def test_waiting_for_water_checks_does_not_freeze_confinement_timer(self):
         pilot = WalkingPilot(self.terrain)
@@ -779,7 +782,7 @@ class RecoveryTests(StateTestCase):
             if pilot.request_jump:
                 jumps.append(now)
             else:
-                self.assertAlmostEqual(abs(angle_delta(pilot.course, facing)), math.pi / 6)
+                self.assertTrue(20 <= abs(math.degrees(angle_delta(pilot.course, facing))) <= 40)
             facing = pilot.course
         self.assertEqual(jumps, [2, 5])
         self.assertFalse(pilot.loop_respawn)
@@ -926,7 +929,7 @@ class RecoveryTests(StateTestCase):
                 break
         self.assertEqual(pilot.attempts, 2)
         self.assertIsNone(movement.jump_action)
-        self.assertAlmostEqual(abs(pilot.course), math.pi / 6)
+        self.assertTrue(20 <= abs(math.degrees(pilot.course)) <= 40)
 
     def test_stationary_unsupported_state_becomes_remembered_terrain(self):
         mode = 'explore'
@@ -1026,7 +1029,7 @@ class RecoveryTests(StateTestCase):
         pilot.repeated_route = Mock(return_value=True)
         pilot.route_history.extend((i, (0., float(i), 0.), float(i), (0., 1.)) for i in range(1, 25))
         pilot.replan_if_looping((0., 0., 0.), 0., 0.)
-        self.assertAlmostEqual(abs(angle_delta(pilot.course, 0.)), math.pi / 6)
+        self.assertTrue(20 <= abs(math.degrees(angle_delta(pilot.course, 0.))) <= 40)
 
     def test_circling_does_not_complete_an_episode_and_useful_motion_does(self):
         episode = RecoveryEpisode((0., 0., 0.), 0., 0.)
