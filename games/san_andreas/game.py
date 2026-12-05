@@ -21,6 +21,7 @@ CAPABILITIES = Capabilities(
 
 logger = logging.getLogger(__name__)
 
+LOOK_MULTIPLIER = -1
 PLAYER_INFO = 0xB7CD98
 CHEATS = 0x969130
 CITIES_UNLOCKED = 0xB79000 + (181 - 120) * 4

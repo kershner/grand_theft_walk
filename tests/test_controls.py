@@ -98,8 +98,17 @@ class ViewControlTests(StateTestCase):
             self.assertEqual(self.view.pending, 0)
 
     def test_explore_centers_periodically_and_defers_to_manual_look(self):
-        self.state['camera_pitch'] = .7
+        self.view.look_multiplier = sa.LOOK_MULTIPLIER
+        self.state['camera_pitch'] = -1.48
+        self.keys.look.side_effect = lambda pixels: self.state.update(
+            camera_pitch=self.state['camera_pitch'] + pixels * .005
+        )
         self.view.tick(None, self.state, 0, explore=True)
+        self.assertTrue(self.view.centering)
+        for step in range(1, 960):
+            self.view.tick(None, self.state, step / 120, explore=True)
+        self.assertLessEqual(abs(self.state['camera_pitch']), .02)
+        self.state['camera_pitch'] = .7
         self.view.tick(None, self.state, 29, explore=True)
         self.assertFalse(self.view.centering)
         self.view.tick(None, self.state, 30, explore=True)

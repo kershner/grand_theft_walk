@@ -211,9 +211,9 @@ class ViewControl:
             return
         manual = self.accept_request(request, now)
         if explore:
-            if manual or self.next_center_at is None:
+            if manual:
                 self.next_center_at = now + EXPLORE_CENTER_INTERVAL
-            elif now >= self.next_center_at and not (self.pending or self.centering):
+            elif (self.next_center_at is None or now >= self.next_center_at) and not (self.pending or self.centering):
                 self.center(now, automatic=True)
                 self.next_center_at = now + EXPLORE_CENTER_INTERVAL
         if self.centering:
