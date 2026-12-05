@@ -10,7 +10,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from core.controller import Controller, Walking
-from core.controls import HOSPITAL_RESTARTS, HighJump, Keys, NativeInput, Respawn, ViewControl, can_control, random_hospital
+from core.controls import (
+    HOSPITAL_RESTARTS, RESTART_OVERRIDES, HighJump, Keys, NativeInput, Respawn, ViewControl, can_control,
+    random_hospital,
+)
 from core.files import write_state
 from core.runtime import control_request
 from games.gta_iii import game as iii
@@ -232,39 +235,34 @@ class BackgroundTests(StateTestCase):
 
 
 class HospitalTests(StateTestCase):
-    def test_random_selection_copies_each_registered_hospital_and_heading(self):
-        for game, layout in HOSPITAL_RESTARTS.items():
-            count_at, points, headings, position_at, heading_at, flag_at, capacity = layout
-            memory = MemoryFixture()
-            memory.write(count_at, struct.pack("<H", capacity))
-            for index in range(capacity):
-                with self.subTest(game=game, index=index):
-                    position = struct.pack("<3f", 100 + index, -200, 15)
-                    heading = struct.pack("<f", 90 + index)
-                    memory.write(points + index * 12, position)
-                    memory.write(headings + index * 4, heading)
+    def test_random_selection_uses_all_map_hospitals_without_live_registrations(self):
+        for game, count in (("gta_iii", 3), ("vice_city", 4), ("san_andreas", 8)):
+            position_at, heading_at, flag_at = RESTART_OVERRIDES[game]
+            hospitals = HOSPITAL_RESTARTS[game]
+            self.assertEqual(len(set(hospitals)), count)
+            for hospital in hospitals:
+                with self.subTest(game=game, hospital=hospital):
+                    memory = MemoryFixture()
                     memory.write(flag_at, b"\0")
-                    with patch("core.controls.random.randrange", return_value=index) as choose:
+                    with patch("core.controls.random.choice", return_value=hospital) as choose:
                         random_hospital(memory, game)
-                    choose.assert_called_once_with(capacity)
-                    self.assertEqual(memory.read(position_at, 12), position)
-                    self.assertEqual(memory.read(heading_at, 4), heading)
+                    choose.assert_called_once_with(hospitals)
+                    self.assertEqual(memory.read(position_at, 12), struct.pack("<3f", *hospital[:3]))
+                    self.assertEqual(memory.read(heading_at, 4), struct.pack("<f", hospital[3]))
                     self.assertEqual(memory.byte(flag_at), 1)
 
-    def test_invalid_tables_and_existing_overrides_are_left_untouched(self):
-        for game, layout in HOSPITAL_RESTARTS.items():
-            count_at, points, headings, _, _, flag_at, capacity = layout
-            for count, flag, coordinate in ((0, 0, 0), (capacity + 1, 0, 0),
-                                            (1, 1, 0), (1, 0, math.nan)):
-                with self.subTest(game=game, count=count, flag=flag, coordinate=coordinate):
-                    memory = MemoryFixture()
-                    memory.write(count_at, struct.pack("<H", count))
-                    memory.write(flag_at, bytes([flag]))
-                    memory.write(points, struct.pack("<3f", coordinate, 0, 0))
-                    memory.write(headings, struct.pack("<f", 0))
-                    before = dict(memory.data)
+    def test_existing_scripted_overrides_are_preserved(self):
+        for game, (position_at, heading_at, flag_at) in RESTART_OVERRIDES.items():
+            with self.subTest(game=game):
+                memory = MemoryFixture()
+                memory.write(position_at, struct.pack("<3f", 10, 20, 30))
+                memory.write(heading_at, struct.pack("<f", 90))
+                memory.write(flag_at, b"\x01")
+                before = dict(memory.data)
+                with patch("core.controls.random.choice") as choose:
                     random_hospital(memory, game)
-                    self.assertEqual(memory.data, before)
+                choose.assert_not_called()
+                self.assertEqual(memory.data, before)
 
 
 class RespawnTests(StateTestCase):

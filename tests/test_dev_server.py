@@ -251,26 +251,43 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
         self.assertEqual(self.control()["respawn"], request)
         self.assertTrue(any("Vote passed! (2-0)" in message for message in self.client.get("/chat").json["messages"]))
 
-    def test_automatic_respawn_requires_a_yes_vote_and_a_current_proposal(self):
+    def test_automatic_respawn_starts_with_yes_and_requires_a_current_proposal(self):
         before = self.control()
-        for proposal, vote_yes, clear in (('first', False, False), ('second', True, True), ('third', True, False)):
+        for proposal, vote_no, clear in (('first', True, False), ('second', False, True), ('third', False, False)):
             with self.subTest(proposal=proposal):
                 self.write('state', dict(self.state, respawn_vote={'id': proposal, 'reason': 'Stuck!'}))
                 chat = self.client.get('/chat').json
                 self.assertIn('Stuck! Vote started!', chat['messages'][-1])
-                self.assertIn('(Yes: 0 | No: 0)', chat['messages'][-1])
+                self.assertIn('(Yes: 1 | No: 0)', chat['messages'][-1])
                 self.assertEqual(self.control(), before)
-                if vote_yes:
-                    self.command('yes')
+                if vote_no:
+                    self.command('no')
                 if clear:
                     self.write('state', self.state)
                 self.timer.call_args.args[1]()
                 messages = self.client.get(f"/chat?after={chat['cursor']}").json['messages']
                 self.assertFalse(any('Vote started!' in message for message in messages))
-                if not vote_yes or clear:
+                if vote_no or clear:
                     self.assertEqual(self.control(), before)
                 else:
                     self.assertEqual(self.control()['respawn']['proposal'], proposal)
+                self.assertTrue(any(
+                    ('Vote failed! (1-1)' if vote_no else 'Vote passed! (1-0)') in message
+                    for message in messages
+                ))
+
+    def test_automatic_swimming_respawn_starts_with_yes(self):
+        self.write('state', dict(self.state, in_water=True))
+        bot = self.app.extensions['gtw_bot']
+        messages = []
+        for now in range(0, 121, 5):
+            messages.extend(bot.poll_events(include_announcements=False, now=now))
+        self.assertEqual(len(messages), 1)
+        self.assertIn('Two minutes swimming', messages[0])
+        self.assertIn('(Yes: 1 | No: 0)', messages[0])
+        self.assertNotIn('respawn', self.control())
+        self.timer.call_args.args[1]()
+        self.assertEqual(self.control()['respawn']['session'], self.state['session'])
 
 
     def test_offline_stale_and_loading_do_not_write(self):

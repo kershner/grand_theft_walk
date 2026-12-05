@@ -342,7 +342,8 @@ class ChatBot:
             return 'Respawn requested.'
 
         return self.command_voting.start('respawn', [], viewer, 'Respawn the player',
-                                         execute=apply_respawn, duration=60)
+                                         execute=apply_respawn, duration=60,
+                                         initial_yes=water or proposal is not None)
 
     def _reply(self, name, args, viewer="", *, activity=False):
         if name in MODES and not args:

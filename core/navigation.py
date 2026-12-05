@@ -168,6 +168,8 @@ class Node:
 class WalkingSpeed:
     """Measure sustained ground speed without counting pauses or large jumps."""
 
+    MIN_NORMAL_SPEED = .65
+
     def __init__(self):
         self.samples = deque()
         self.normal = deque(maxlen=20)
@@ -193,7 +195,7 @@ class WalkingSpeed:
         self.heading = self.travel_heading = None
         self.sliding = False
 
-    def observe(self, position, now, heading=None, *, sliding_threshold=math.pi / 12):
+    def observe(self, position, now, heading=None, *, wall_following=False):
         if self.heading is not None and heading is not None and abs(angle_delta(heading, self.heading)) > .25:
             self.pause()
         if self.samples:
@@ -221,6 +223,7 @@ class WalkingSpeed:
         self.sliding = False
         if heading is not None:
             start, end = samples[0][1], samples[-1][1]
+            sliding_threshold = .06 if wall_following else math.pi / 12
             self.travel_heading = heading_to(start, end)
             # Collision sliding can retain normal speed. Require sustained
             # disagreement between intended heading and horizontal travel in
@@ -234,12 +237,18 @@ class WalkingSpeed:
                 # The full window can mix the approach with wall contact.
                 # The recent direction estimates the actual wall tangent.
                 self.travel_heading = heading_to(recent[0][1], end)
-        if not self.sliding and max(.65, self.expected * .75) <= self.speed <= 3:
+        # Learn a slower gait when both windows show steady forward progress.
+        # Turning on every such window prevents the old baseline from adapting.
+        normal_sample = not self.sliding and self.MIN_NORMAL_SPEED <= self.speed <= 3
+        steady_pace = (normal_sample and not wall_following
+                       and recent_speed >= max(self.MIN_NORMAL_SPEED, self.speed * .75))
+        if normal_sample and (steady_pace or self.speed >= self.expected * .75):
             self.normal.append(self.speed)
             self.expected = sorted(self.normal)[len(self.normal) // 2]
         # A complete stall retains jump/turn recovery. Sliding aligns the pilot
         # with measured travel, with a full window before another correction.
-        if ((self.sliding or (.2 <= self.speed < self.threshold and .2 <= recent_speed < self.threshold))
+        if ((self.sliding or (not steady_pace and .2 <= self.speed < self.threshold
+                             and .2 <= recent_speed < self.threshold))
                 and now - self.last_correction >= 4):
             self.last_correction = now
             self.samples.clear()
@@ -260,8 +269,7 @@ class WalkingSpeed:
             self.origin, self.stalled_for = position, 0.
         else:
             self.stalled_for += dt
-        correction = self.observe(position, now, heading,
-            sliding_threshold=.06 if wall_following else math.pi / 12)
+        correction = self.observe(position, now, heading, wall_following=wall_following)
         if correction:
             return 'sliding' if self.sliding else 'slow'
         if self.stalled_for >= 3:

@@ -352,13 +352,15 @@ class CommandVoting:
         self.events = []
         self.closes_at = 0.0
 
-    def start(self, name, args, starter, help_text, execute=None, duration=None):
+    def start(self, name, args, starter, help_text, execute=None, duration=None, *, initial_yes=False):
         with self.lock:
             if self.vote.active:
                 return "Vote already in progress." if starter is not None else None
             vote = VoteState(active=True, command=name, args=list(args))
             if starter is not None:
                 cast_ballot(vote.votes, starter, "yes")
+            elif initial_yes:
+                vote.votes[None] = "yes"
             self.vote = vote
             duration = self.duration if duration is None else duration
             self.closes_at = time.monotonic() + duration

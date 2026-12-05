@@ -4,8 +4,6 @@ import configparser
 import ctypes as c
 import io
 import logging
-import math
-import math
 import random
 import struct
 import time
@@ -345,28 +343,50 @@ logger = logging.getLogger(__name__)
 
 
 # CRestart globals from plugin-sdk (III 1.1, VC 1.0, SA 1.0).
-# count, points, headings, override position, override heading, override flag, capacity
+# Override position, heading, and flag.
+RESTART_OVERRIDES = {
+    "gta_iii": (0x8E2CB4, 0x8F2ACC, 0x95CF15),
+    "vice_city": (0x975344, 0x978E54, 0xA10AF8),
+    "san_andreas": (0xA43408, 0xA43260, 0xA43264),
+}
+
+# Hospital restart positions and headings from the stock main.scm scripts.
+# III and VC register some hospitals only when their islands open.
 HOSPITAL_RESTARTS = {
-    "gta_iii": (0x95CDFE, 0x87F960, 0x6F1D40, 0x8E2CB4, 0x8F2ACC, 0x95CF15, 8),
-    "vice_city": (0xA10972, 0x94B930, 0x7DD740, 0x975344, 0x978E54, 0xA10AF8, 8),
-    "san_andreas": (0xA4326C, 0xA43318, 0xA432E8, 0xA43408, 0xA43260, 0xA43264, 10),
+    "gta_iii": (
+        (1144.25, -596.875, 13.875, 90.0),
+        (183.5, -17.75, 16.1875, 180.0),
+        (-1253.0, -138.1875, 57.75, 90.0),
+    ),
+    "vice_city": (
+        (493.5, 703.1, 11.1, 90.0),
+        (-108.3, -974.4, 9.4, 283.9),
+        (-822.7, 1157.9, 10.1, 4.0),
+        (-885.2, -470.4, 12.1, 276.0),
+    ),
+    "san_andreas": (
+        (2027.77, -1420.52, 15.99, 137.0),
+        (1180.85, -1325.57, 12.58, 271.4),
+        (1244.437, 331.2261, 18.5547, 7.5465),
+        (-2199.7195, -2308.075, 29.6181, 322.8928),
+        (-2670.2854, 616.4364, 13.4531, 183.1042),
+        (-316.3832, 1056.045, 18.7344, 1.6017),
+        (-1514.823, 2527.119, 54.7443, 2.3546),
+        (1578.446, 1770.6816, 9.8358, 99.7567),
+    ),
 }
 
 
 def random_hospital(memory, game):
-    """Use the native one-shot restart override with a registered hospital."""
-    count_at, points, headings, position_at, heading_at, flag_at, capacity = HOSPITAL_RESTARTS[game]
-    count = memory.unpack(count_at, "H")[0]
-    if not 0 < count <= capacity or memory.byte(flag_at):
-        return  # Preserve an existing override, or fall back to the native hospital.
-    index = random.randrange(count)
-    position = memory.read(points + index * 12, 12)
-    heading = memory.read(headings + index * 4, 4)
-    if not all(math.isfinite(value) for value in struct.unpack("<4f", position + heading)):
-        return
-    memory.write(position_at, position)
-    memory.write(heading_at, heading)
+    """Choose from every hospital on the map using the native restart override."""
+    position_at, heading_at, flag_at = RESTART_OVERRIDES[game]
+    if memory.byte(flag_at):
+        return  # Preserve an existing scripted restart.
+    x, y, z, heading = random.choice(HOSPITAL_RESTARTS[game])
+    memory.write(position_at, struct.pack("<3f", x, y, z))
+    memory.write(heading_at, struct.pack("<f", heading))
     memory.write(flag_at, b"\x01")
+    logger.debug("Selected %s hospital at (%.1f, %.1f, %.1f)", game, x, y, z)
 
 
 class Respawn:

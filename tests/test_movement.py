@@ -78,6 +78,23 @@ class SlidingTests(unittest.TestCase):
         self.assertEqual(corrections, [3.])
         self.assertFalse(monitor.sliding)
 
+    def test_steady_slower_pace_replaces_fast_baseline_without_turning(self):
+        monitor, corrections = self.monitor(0., 0., speed=2.42, duration=6.)
+        self.assertEqual(corrections, [])
+        self.assertAlmostEqual(monitor.expected, 2.42)
+        monitor.pause()
+
+        for frame in range(601):
+            elapsed = frame / 10
+            self.assertIsNone(monitor.motion((0., 1.1 * elapsed, 0.), 7 + elapsed, 0., commanded=True))
+        self.assertAlmostEqual(monitor.expected, 1.1)
+
+        monitor.pause()
+        for frame in range(24):
+            elapsed = frame / 8
+            self.assertIsNone(monitor.motion((0., .3 * elapsed, 0.), 68 + elapsed, 0., commanded=True))
+        self.assertEqual(monitor.motion((0., .9, 0.), 71., 0., commanded=True), 'slow')
+
     def test_stall_remains_a_stall_and_sliding_has_a_cooldown(self):
         monitor, corrections = self.monitor(math.pi / 2, 0., speed=0.)
         self.assertEqual(corrections, [])
