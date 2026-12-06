@@ -199,6 +199,8 @@ class CameraTests(unittest.TestCase):
         self.clip_legacy_operand = struct.pack("<I", self.clip_constant)
         self.mem.write(self.clip_load, self.clip_opcode + self.clip_setting_operand)
         self.mem.write(self.clip_constant, struct.pack("<f", 0.3))
+        self.clip_settings = base + vc.ON_FOOT_NEAR_CLIP_SETTING
+        self.mem.write(self.clip_settings, struct.pack("<2f", 0.08, 0.09))
         self.mem.write(PED_ZOOM_INDICATOR, struct.pack("<f", 2))
         self.state = dict(ready=True, foreground=True, paused=False,
                           controls_disabled=False, in_vehicle=False, cutscene=False,
@@ -217,11 +219,27 @@ class CameraTests(unittest.TestCase):
 
     def test_attach_preserves_the_configured_on_foot_clip(self):
         self.state["ready"] = False
-        with patch.object(self.mem, "write_code") as write_code:
+        with patch.object(self.mem, "write") as write, patch.object(self.mem, "write_code") as write_code:
             self.assertFalse(self.camera.apply(True))
             self.assertIsNone(self.camera.error)
             self.assertEqual(self.mem.read(self.clip_load, 8), self.clip_opcode + self.clip_setting_operand)
+            write.assert_not_called()
             write_code.assert_not_called()
+
+    def test_attach_repairs_invalid_clip_settings_before_enabling_camera(self):
+        self.state["ready"] = False
+        for values, expected in (
+            ((0, 0), (0.1, 0.1)),
+            ((float("nan"), 0.09), (0.1, 0.09)),
+            ((0.08, -1), (0.08, 0.1)),
+        ):
+            with self.subTest(values=values):
+                self.mem.write(self.clip_settings, struct.pack("<2f", *values))
+                camera = FirstPersonCamera(self.mem)
+                self.assertFalse(camera.apply(True))
+                self.assertIsNone(camera.error)
+                self.assertEqual(self.mem.read(self.clip_settings, 8), struct.pack("<2f", *expected))
+                self.assertEqual(self.selector(), 2)
 
     def test_reattach_restores_the_configured_on_foot_clip_once(self):
         self.state["ready"] = False
@@ -260,7 +278,7 @@ class CameraTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.mem.module.return_value = None if change == "missing" else self.module
                 self.module["path"].write_bytes(b"wrong" if change == "hash" else b"verified camera fixture")
-                self.module["size"] = vc.ON_FOOT_NEAR_CLIP_SETTING + 3 if change == "size" else 0x1DA000
+                self.module["size"] = vc.VEHICLE_NEAR_CLIP_SETTING + 3 if change == "size" else 0x1DA000
                 self.mem.write(self.module["base"] + ACTIVE, bytes([2 if change == "flag" else 0]))
                 before = dict(self.mem.data)
                 self.assertFalse(self.camera.apply(True))
