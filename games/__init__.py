@@ -1,6 +1,7 @@
 """Game profiles, backend capabilities, and isolated runtime locations."""
 
 import json
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -37,6 +38,7 @@ class GameProfile:
     verified_executable: str | None = None
     inspection_executable: str | None = None
     controller_ready: bool = False
+    steam_app_id: int | None = None
 
     @property
     def source_dir(self):
@@ -60,6 +62,9 @@ class GameProfile:
             if not path.is_absolute():
                 raise ValueError(f"Configured game path must be absolute: {self.id}")
             return path
+        if self.steam_app_id:
+            steam = Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Steam"
+            return steam / "steamapps/common" / self.install_folder
         return Path("C:/Program Files/Rockstar Games") / self.install_folder
 
 
@@ -71,7 +76,7 @@ def load_profile(game, root=ROOT):
 
 
 ACTIVE_GAMES = ("san_andreas", "vice_city", "gta_iii")
-GAMES = {game: load_profile(game) for game in ACTIVE_GAMES}
+GAMES = {game: load_profile(game) for game in (*ACTIVE_GAMES, "gta_v")}
 
 
 def get_game(game="san_andreas"):

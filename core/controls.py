@@ -231,7 +231,10 @@ class HighJump:
         self.game = game
         self.bindings = bindings
         self.binder = binder
-        self.keys = Keys({"jump": "space", "drop": "f"}, focused=game.mem.foreground)
+        self.recovery_key = getattr(type(game), 'RECOVERY_JUMP_KEY', 'jump')
+        self.normal_key = getattr(type(game), 'NORMAL_JUMP_KEY', 'jump')
+        bindings_by_action = {"jump": "space", "drop": "f", self.recovery_key: "space", self.normal_key: "space"}
+        self.keys = Keys(bindings_by_action, focused=game.mem.foreground)
         self.last_request = None
         self.player = None
         self.action = "jump"
@@ -293,11 +296,12 @@ class HighJump:
                     if now >= self.release_at:
                         self.cancel()
                 elif (
-                    state["in_air"]
+                    state.get('climbing') or (state["in_air"]
                     and not state["standing"]
-                    and state["vertical_speed"] > 0
+                    and state["vertical_speed"] > 0)
                 ):
-                    if self.game.boost_jump(state):
+                    boost = getattr(self.game, "boost_jump", None)
+                    if boost is not None and boost(state):
                         logger.info("Jump takeoff adjusted")
                     self.result = "airborne"
                     self.cancel()
@@ -329,11 +333,19 @@ class HighJump:
         elif self.player is not None or not state["standing"] or state["in_air"]:
             logger.debug("Jump ignored: already jumping or airborne")
             return
-        self.binder(self.game, self.bindings)
+        if self.binder is not None:
+            self.binder(self.game, self.bindings)
         self.action = action
-        self.keys.set({action})
+        key, press_seconds = action, .12
+        if action == 'jump' and request.get('recovery'):
+            if request.get('normal'):
+                key = self.normal_key
+            else:
+                key = self.recovery_key
+                press_seconds = getattr(type(self.game), 'RECOVERY_JUMP_PRESS_SECONDS', .12)
+        self.keys.set({key})
         self.player = (state["ped"], state["identity"])
-        self.release_at = now + 0.12
+        self.release_at = now + press_seconds
         self.deadline = now + 2.0
         self.result = "accepted"
         logger.debug("%s requested", action.capitalize())
@@ -454,7 +466,7 @@ MODULE = "GTW.BackgroundInput.asi"
 WINDOW_CONFIG = "scripts/III.VC.SA.WindowedMode.cfg"
 
 
-BUTTONS = {"forward": 1, "back": 2, "jump": 4, "drop": 8, "walk": 16}
+BUTTONS = {"forward": 1, "back": 2, "jump": 4, "drop": 8, "walk": 16, "recovery_jump": 32, "normal_jump": 64}
 
 
 def configure_window(directory):
@@ -477,22 +489,23 @@ def configure_window(directory):
 
 
 class NativeInput:
-    def __init__(self, memory):
+    def __init__(self, memory, *, module_name=MODULE, game_id=None, protocol=1):
         self.mem = memory
-        manifest = read_json(Path(__file__).parent / "native/background.json")
-        module = memory.module(MODULE)
+        module = memory.module(module_name)
         if not module:
             raise RuntimeError("The background input bridge is missing; run suite repair.")
-        if sha256(module["path"]) == manifest["sha256"]:
+        manifest = read_json(Path(__file__).parent / "native/background.json") if game_id is None else None
+        if manifest is not None and sha256(module["path"]) == manifest["sha256"]:
             if not 0 <= manifest["state_rva"] <= module["size"] - 40:
                 raise RuntimeError("Invalid background input bridge layout")
             self.address = module["base"] + manifest["state_rva"]
         else:
-            logger.warning("Background input bridge differs from the bundled build; checking its exported protocol.")
+            if manifest is not None:
+                logger.warning("Background input bridge differs from the bundled build; checking its exported protocol.")
             self.address = module_export(memory, module, "GTWInput", 40)
-        protocol, status, game = memory.unpack(self.address, "3I")
-        expected = {"san_andreas": 1, "vice_city": 2, "gta_iii": 3}[memory.profile.id]
-        if (protocol, status, game) != (1, 1, expected):
+        version, status, game = memory.unpack(self.address, "3I")
+        expected = game_id if game_id is not None else {"san_andreas": 1, "vice_city": 2, "gta_iii": 3}[memory.profile.id]
+        if (version, status, game) != (protocol, 1, expected):
             raise RuntimeError("The background input hook did not match this game; refusing desktop input fallback.")
         self.channels = []
         self.x = self.y = 0

@@ -86,7 +86,7 @@ def poster_scene(game):
 
 
 def break_message(next_game, final_stream=False):
-    title = {'san_andreas': 'San Andreas', 'vice_city': 'Vice City', 'gta_iii': 'GTA III'}[next_game]
+    title = get_game(next_game).title
     return f"Back {'tomorrow' if final_stream else 'in a while'} with {title}!"
 
 

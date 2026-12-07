@@ -18,7 +18,7 @@ from core.manager import component_status, validate_components
 from core.navigation import PedestrianGraph
 from core.runtime import DIRECTIONS, MAX_INPUT_AMOUNT, MODES, WalkerControl, configure_logging, queue_movement
 from core.winmemory import Memory, elevate, game_pids, process_mutex
-from games import ACTIVE_GAMES, ROOT, get_game
+from games import ACTIVE_GAMES, GAMES, ROOT, get_game
 
 
 logger = logging.getLogger(__name__)
@@ -147,9 +147,12 @@ def run(args, game, pid=None):
         name = get_game(game).id
         with process_mutex(f"Local\\{name}Walker-{memory.pid}",
                            "A walker controller is already attached to this game."):
+            prepare_attach = getattr(backend, "prepare_attach", None)
+            if pid is None and prepare_attach is not None:
+                prepare_attach(memory)
             graph_loader = (lambda mem: PedestrianGraph.load(mem.exe.parent)) if game == "san_andreas" else backend.load_graph
             controller = Controller(memory, args, backend=backend, graph_loader=graph_loader,
-                                    autosave_factory=backend.Autosave)
+                                    autosave_factory=getattr(backend, "Autosave", None))
             started = time.monotonic()
             try:
                 while memory.alive():
@@ -185,7 +188,7 @@ def launch(game, startup_type, argv=None):
     configure_logging(args.state_dir, game)
     launch_mutex = f'Local\\GrandTheftWalkLauncher-{game}' if args.allow_other_games else 'Local\\GrandTheftWalkLauncher'
     with process_mutex(launch_mutex, "Grand Theft Walk is already launching or running."):
-        checked_games = (game,) if args.allow_other_games else ACTIVE_GAMES
+        checked_games = (game,) if args.allow_other_games else tuple(dict.fromkeys((*ACTIVE_GAMES, game)))
         if any(list(game_pids(other)) for other in checked_games):
             raise RuntimeError("Close the existing game before using the full launcher.")
         exe = args.game.resolve()
@@ -195,9 +198,15 @@ def launch(game, startup_type, argv=None):
             raise RuntimeError(f"Unsupported {profile.title} executable. Run suite setup first.")
         validate_components(component_status(game, exe.parent), profile.title)
         logger.info("Launching %s... F12 cancels startup.", profile.title)
+        external_launch = startup_type.start_process if profile.steam_app_id else None
+        launched_at = time.monotonic()
+        process = None
         try:
-            configure_window(exe.parent)
-            process = subprocess.Popen([str(exe)], cwd=str(exe.parent))
+            if external_launch is None:
+                configure_window(exe.parent)
+                process = subprocess.Popen([str(exe)], cwd=str(exe.parent))
+            else:
+                external_launch()
         except PermissionError:
             if args.elevated:
                 raise
@@ -209,22 +218,27 @@ def launch(game, startup_type, argv=None):
         prepared = False
         try:
             try:
-                deadline = time.monotonic() + 30
-                while process.poll() is None and time.monotonic() < deadline:
-                    if process.pid in list(game_pids(game)):
+                deadline = launched_at + (min(args.timeout, 90) if external_launch else 30)
+                while time.monotonic() < deadline and (process is None or process.poll() is None):
+                    pids = list(game_pids(game))
+                    pid = process.pid if process is not None else None
+                    if external_launch and len(pids) == 1:
+                        pid = pids[0]
+                    if pid in pids:
                         break
                     time.sleep(0.1)
                 else:
                     raise RuntimeError(f"{profile.title} failed to start.")
-                memory = open_memory(game, writable=True, pid=process.pid)
-                startup = startup_type(memory, args.timeout)
+                memory = open_memory(game, writable=True, pid=pid)
+                timeout = max(0, launched_at + args.timeout - time.monotonic()) if external_launch else args.timeout
+                startup = startup_type(memory, timeout)
                 startup.managed = args.wait_to_walk
                 path = startup.prepare(args.state_dir)
                 logger.info("Loaded and ready: %s", path)
                 prepared = True
                 if not args.prepare_only:
                     args.walk = not args.wait_to_walk
-                    run(args, game, pid=process.pid)
+                    run(args, game, pid=pid)
             finally:
                 if memory is not None:
                     try:
@@ -238,7 +252,7 @@ def launch(game, startup_type, argv=None):
                         finally:
                             memory.close()
         finally:
-            if args.wait_to_walk and not prepared and process.poll() is None:
+            if args.wait_to_walk and not prepared and process is not None and process.poll() is None:
                 try:
                     process.terminate()
                     process.wait(timeout=10)
@@ -253,7 +267,7 @@ def validate_seconds(parser, seconds):
 
 def restart(args):
     candidates = []
-    for game in (args.game,) if args.game else ACTIVE_GAMES:
+    for game in (args.game,) if args.game else GAMES:
         control = WalkerControl(state_dir=args.state_dir, game=game)
         try:
             candidates.append((control, control.snapshot()))
@@ -286,7 +300,7 @@ def restart(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--game", choices=ACTIVE_GAMES)
+    parser.add_argument("--game", choices=GAMES)
     parser.add_argument("command", choices=("status", "run", "walk", "protect", "unlock", "peace",
                                            "autosave", "camera", "stop", "restart", "mode", "steer"),
                         nargs="?", default="status")

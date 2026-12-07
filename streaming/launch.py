@@ -18,7 +18,7 @@ import psutil
 from core.config import BroadcastSchedule, load_parameters, select_game, twitch_settings
 from core.files import StateStore, write_state, read_state, state_exists, delete_state
 from core.runtime import WalkerControl, chat_ready, configure_logging
-from games import ACTIVE_GAMES, ROOT, get_game
+from games import ACTIVE_GAMES, GAMES, ROOT, get_game
 from streaming.obs import POSTER_FADE_SECONDS, POSTER_MUSIC_FADE_FILTER, configure_backgrounds, poster_scene, poster_message
 
 
@@ -57,7 +57,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parameters", type=Path, default=ROOT / "parameters.json")
     parser.add_argument("--mode", choices=("dev", "prod", "twitch"))
-    parser.add_argument("--game", choices=ACTIVE_GAMES, help="Choose the first game in the rotation")
+    parser.add_argument("--game", choices=GAMES, help="Choose the first game in the rotation")
     parser.add_argument("--start-now", action="store_true", help="Request the opening countdown as soon as the schedule allows")
     parser.add_argument("--skip-countdown", action="store_true", help="Request a launch without the opening countdown")
     parser.add_argument("--dry-run", action="store_true", help="Show selection without starting apps or accessing Twitch")
@@ -69,6 +69,8 @@ def main(argv=None):
     mode = "prod" if mode == "twitch" else mode
     if mode not in ("dev", "prod"):
         raise ValueError("MODE must be dev or prod.")
+    if mode == "prod" and args.game is not None and args.game not in ACTIVE_GAMES:
+        parser.error(f"{args.game} is currently available in dev mode.")
     timeout = params.get("STARTUP_TIMEOUT", 600)
     if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 10 <= timeout <= 600:
         raise ValueError("STARTUP_TIMEOUT must be between 10 and 600 seconds.")
@@ -148,10 +150,12 @@ class ManagedGames:
             try:
                 self.focus(state.get('pid'))
             except RuntimeError:
-                if game != 'gta_iii' or not state.get('pid') or not state.get('background_control'):
+                if game not in ('gta_iii', 'gta_v') or not state.get('pid') or not state.get('background_control'):
                     raise
-                logger.info('GTA III is ready with background input. Waiting for OBS capture.')
+                logger.info('%s is ready with background input.', get_game(game).title)
             return True
+        if state.get('controller') == 'running':
+            return False
         if loading is None:
             timeout = self.params.get('STARTUP_TIMEOUT', 600)
             if list(game_pids(game)):
@@ -226,13 +230,18 @@ class ManagedGames:
 
 
 def poll_live_game(control, now, unavailable_since=None):
-    """An unavailable controller pauses the session immediately for recovery."""
+    """Keep the session during a brief in-game suspension."""
     try:
         state = control.snapshot()
         if chat_ready(state):
             if unavailable_since is not None:
                 logger.info('Controller reconnected; keeping the original stream deadline.')
             return state, None
+        if state.get('startup_ready') and state.get('gameplay_suspended'):
+            if unavailable_since is None:
+                unavailable_since = now
+            if now - unavailable_since < 60:
+                return state, unavailable_since
     except RuntimeError:
         state = {}
     raise RuntimeError('The game controller is unavailable; retrying after a beat')
@@ -260,15 +269,20 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
     from core.winmemory import process_mutex
 
     with process_mutex('Local\\GrandTheftWalkManager', 'A managed session is already running.'):
+        dev_game = game if mode == 'dev' and game is not None and game not in ACTIVE_GAMES else None
+        schedule_name = f'{mode}-{dev_game}' if dev_game else mode
+        schedule_path = ROOT / 'runtime' / f'schedule-{schedule_name}'
+        if dev_game:
+            params = dict(params, ROTATION={'games': [dev_game]})
         try:
-            previous = read_state(ROOT / 'runtime' / f'schedule-{mode}')
+            previous = read_state(schedule_path)
             resume_live = (mode == 'prod' and previous['phase'] in ('live', 'starting', 'ending')
                            and previous.get('obs_managed')
                            and (previous['phase'] != 'live' or previous['deadline'] > time.time())
                            and game in (None, previous['game']))
         except (OSError, ValueError, KeyError, RuntimeError):
             resume_live = False
-        schedule = BroadcastSchedule(params, mode, game, resume_live=resume_live)
+        schedule = BroadcastSchedule(params, mode, game, path=schedule_path, resume_live=resume_live)
         if start_now or skip_countdown:
             schedule.request_start(time.time(), game, skip_countdown=skip_countdown)
         games = ManagedGames(params)
@@ -322,7 +336,7 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
                 schedule.data['twitch_sync_key'] = sync.key if sync else None
                 schedule.save()
             dev = params.get('DEV_SERVER', {})
-            ui_ready = ROOT / 'runtime' / f'schedule-ui-ready-{mode}'
+            ui_ready = ROOT / 'runtime' / f'schedule-ui-ready-{schedule_name}'
             delete_state(ui_ready)
             services.append(subprocess.Popen([sys.executable, '-B', '-m', 'chat.dev', '--managed',
                 '--game', schedule.data['game'], '--schedule-record', str(schedule.path),
@@ -348,12 +362,14 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
                 if request is not None:
                     delete_state(ROOT / 'runtime/launch-request')
                     show_console()
-                    if request.get('mode') == mode:
+                    if request.get('mode') != mode:
+                        logger.warning('This session is running in %s mode; stop it before changing modes.', mode)
+                    elif request.get('game') is not None and request['game'] not in schedule.games:
+                        logger.warning('Restart the dev session to select %s.', get_game(request['game']).title)
+                    else:
                         schedule.request_start(now, request.get('game'),
                                                skip_countdown=request.get('skip_countdown', False))
                         logger.info('Launch requested: %s.', schedule.data['phase'])
-                    else:
-                        logger.warning('This session is running in %s mode; stop it before changing modes.', mode)
                 if future is not None and future.done():
                     try:
                         published = future.result()

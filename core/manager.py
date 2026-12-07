@@ -65,6 +65,10 @@ def definition(game, root=ROOT):
 
 
 def component_status(game, directory, root=ROOT):
+    if get_game(game).steam_app_id:
+        from games.gta_v.install import component_status as steam_components
+
+        return steam_components(directory)
     profile = definition(game, root)
     if not profile or not profile.get("files"):
         return {"setup_matches": False, "launch_ready": False, "component_count": 0, "mismatches": [],
@@ -104,8 +108,10 @@ def session_command(game, baseline=False):
     profile = get_game(game)
     status = installation_status(game)
     if not status["executable_matches"]:
-        raise RuntimeError(f"{profile.title} does not match its pinned classic executable profile.")
+        raise RuntimeError(f"{profile.title} does not match its pinned executable profile.")
     validate_components(status, profile.title)
+    if baseline and profile.steam_app_id:
+        raise RuntimeError(f"Use Steam to test {profile.title} without its controller.")
     if baseline:
         return [status["executable"]], profile.install_dir
     if not status["controller_ready"]:
