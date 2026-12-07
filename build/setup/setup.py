@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path, PureWindowsPath
 
 from core.files import atomic_json, component_mismatches, put_file, sha256, under, read_state, write_state, state_exists
-from games import ACTIVE_GAMES, get_game
+from games import CLASSIC_GAMES, get_game
 
 
 STATE_DIR = ".gtw-suite"
@@ -72,7 +72,7 @@ def verify_bundle(root):
         if sha256(under(root, name)) != expected:
             raise ValueError(f"Archive file missing or damaged: {name}. Extract the ZIP again.")
     manifest = json.loads((root / "suite-manifest.json").read_text(encoding="utf-8"))
-    if manifest.get("format") != 1 or not set(manifest.get("games", {})) <= set(ACTIVE_GAMES):
+    if manifest.get("format") != 1 or not set(manifest.get("games", {})) <= set(CLASSIC_GAMES):
         raise ValueError("Unsupported suite manifest")
     return manifest
 
@@ -340,7 +340,7 @@ def ensure_closed():
     try:
         ok = k32.Process32FirstW(snapshot, c.byref(entry))
         while ok:
-            if entry.szExeFile.casefold() in {"launcher.exe", "gta-sa.exe", *(get_game(game).executable for game in ACTIVE_GAMES)}:
+            if entry.szExeFile.casefold() in {"launcher.exe", "gta-sa.exe", *(get_game(game).executable for game in CLASSIC_GAMES)}:
                 raise RuntimeError(f"Close {entry.szExeFile} before installing, repairing or restoring the suite.")
             ok = k32.Process32NextW(snapshot, c.byref(entry))
     finally:
@@ -385,8 +385,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("install", "check", "repair", "restore"))
     parser.add_argument("--bundle", type=Path, default=Path(__file__).resolve().parents[2])
-    parser.add_argument("--game", choices=("all", *ACTIVE_GAMES), default="all")
-    for game in ACTIVE_GAMES:
+    parser.add_argument("--game", choices=("all", *CLASSIC_GAMES), default="all")
+    for game in CLASSIC_GAMES:
         parser.add_argument("--" + game.replace("_", "-") + "-dir", type=Path)
     args = parser.parse_args(argv)
     try:

@@ -9,7 +9,7 @@ from core.controller import Walking
 from core.navigation import angle_delta
 from core.runtime import control_request
 from core.winmemory import module_export
-from games import ACTIVE_GAMES, GAMES
+from games import ACTIVE_GAMES, CLASSIC_GAMES, GAMES
 from games.gta_v import game
 from games.gta_v.checkpoint import Autosave, read_checkpoint
 from streaming.launch import poll_live_game
@@ -17,9 +17,11 @@ from tests.fixtures import MemoryFixture, StateTestCase, bridge_exports
 
 
 class GTAVTests(StateTestCase):
-    def test_legacy_is_available_to_dev_without_joining_live_rotation(self):
+    def test_gta_v_is_available_in_production_with_its_steam_profile(self):
         self.assertEqual(GAMES["gta_v"].steam_app_id, 271590)
-        self.assertNotIn("gta_v", ACTIVE_GAMES)
+        self.assertEqual(GAMES["gta_v"].title, "GTA V")
+        self.assertIn("gta_v", ACTIVE_GAMES)
+        self.assertNotIn("gta_v", CLASSIC_GAMES)
 
     def test_resolves_a_relocated_pe32_plus_data_export(self):
         memory = MemoryFixture()

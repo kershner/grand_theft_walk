@@ -23,10 +23,10 @@ sys.path.insert(0, str(ROOT))
 from build.setup.setup import verify_bundle
 from core.files import sha256, under
 from core.runtime import DEFAULTS
-from games import ACTIVE_GAMES, GAMES as GAME_PROFILES
+from games import CLASSIC_GAMES, GAMES as GAME_PROFILES
 
 
-GAMES = ACTIVE_GAMES
+GAMES = CLASSIC_GAMES
 
 
 def validate_graphics_capacity(game, payload):

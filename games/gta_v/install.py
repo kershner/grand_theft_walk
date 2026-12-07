@@ -35,7 +35,7 @@ def install(archive, bridge, directory):
 
     profile = get_game("gta_v")
     if sha256(directory / profile.executable) != profile.verified_executable:
-        raise RuntimeError("GTA V Legacy does not match the verified Steam build.")
+        raise RuntimeError("GTA V does not match the verified Steam build.")
     if not bridge.is_file():
         raise RuntimeError("Build the GTA V bridge first with build/native/build-gta-v.ps1.")
     with ZipFile(archive) as source:

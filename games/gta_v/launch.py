@@ -1,4 +1,4 @@
-"""Launch Steam GTA V Legacy and wait for the configured Story Mode save."""
+"""Launch GTA V through Steam and wait for the configured Story Mode save."""
 
 import logging
 import math

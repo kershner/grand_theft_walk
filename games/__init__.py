@@ -75,8 +75,9 @@ def load_profile(game, root=ROOT):
     return GameProfile(**data)
 
 
-ACTIVE_GAMES = ("san_andreas", "vice_city", "gta_iii")
-GAMES = {game: load_profile(game) for game in (*ACTIVE_GAMES, "gta_v")}
+CLASSIC_GAMES = ("san_andreas", "vice_city", "gta_iii")
+ACTIVE_GAMES = (*CLASSIC_GAMES, "gta_v")
+GAMES = {game: load_profile(game) for game in ACTIVE_GAMES}
 
 
 def get_game(game="san_andreas"):

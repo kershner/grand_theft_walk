@@ -9,7 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from core.files import StateStore, write_state, read_state
-from games import ACTIVE_GAMES, GAMES, ROOT
+from games import ACTIVE_GAMES, CLASSIC_GAMES, GAMES, ROOT
 
 
 def load_parameters(path=ROOT / "parameters.json", reimport=False):
@@ -51,7 +51,7 @@ def load_parameters(path=ROOT / "parameters.json", reimport=False):
 
 def select_game(params, available=ACTIVE_GAMES):
     rotation = params.get("ROTATION", {})
-    games = rotation.get("games", list(ACTIVE_GAMES))
+    games = rotation.get("games", list(CLASSIC_GAMES))
     if not isinstance(games, list) or not games or any(not isinstance(g, str) or g not in available for g in games):
         raise ValueError(f"ROTATION.games must list available games: {', '.join(available)}.")
     if len(set(games)) != len(games):
@@ -82,7 +82,7 @@ class BroadcastSchedule:
 
     def __init__(self, params, mode='prod', game=None, now=None, path=None, *, resume_live=False):
         self.path = Path(path) if path else ROOT / 'runtime' / f'schedule-{mode}'
-        self.games = params.get('ROTATION', {}).get('games', list(ACTIVE_GAMES))
+        self.games = params.get('ROTATION', {}).get('games', list(CLASSIC_GAMES))
         self.poster_seconds = self.poster_duration(params)
         self.open_time, self.cutoff_time = self.daily_times(params)
         select_game(params, GAMES if mode == 'dev' else ACTIVE_GAMES)

@@ -1,1 +1,1 @@
-"""GTA V Legacy Story Mode support."""
+"""GTA V Story Mode support."""

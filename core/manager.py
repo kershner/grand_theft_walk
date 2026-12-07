@@ -9,7 +9,7 @@ from pathlib import Path
 
 from core.files import write_state, component_mismatches, sha256, under
 from core.winmemory import supervise
-from games import ACTIVE_GAMES, ROOT, get_game
+from games import ACTIVE_GAMES, CLASSIC_GAMES, ROOT, get_game
 
 
 logger = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ def definition(game, root=ROOT):
     if background.is_file():
         files += json.loads(background.read_text(encoding="utf-8"))["files"]
     camera = installer / "first-person.json"
-    if game in ACTIVE_GAMES:
+    if game in CLASSIC_GAMES:
         if not camera.is_file():
             return None
         files += json.loads(camera.read_text(encoding="utf-8"))["files"]
@@ -209,7 +209,7 @@ def main(argv=None, default_game=None):
     subparsers = parser.add_subparsers(dest="action")
     subparsers.add_parser("status", help="Show all game profiles and readiness")
     inspect = subparsers.add_parser("inspect", help="Inventory a game installation without changing it")
-    inspect.add_argument("game", choices=ACTIVE_GAMES)
+    inspect.add_argument("game", choices=CLASSIC_GAMES)
     inspect.add_argument("--game-dir", type=Path)
     inspect.add_argument("--output", type=Path)
     for action in ("check", "launch", "test"):

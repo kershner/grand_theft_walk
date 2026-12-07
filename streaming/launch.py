@@ -18,7 +18,7 @@ import psutil
 from core.config import BroadcastSchedule, load_parameters, select_game, twitch_settings
 from core.files import StateStore, write_state, read_state, state_exists, delete_state
 from core.runtime import WalkerControl, chat_ready, configure_logging
-from games import ACTIVE_GAMES, GAMES, ROOT, get_game
+from games import ACTIVE_GAMES, CLASSIC_GAMES, GAMES, ROOT, get_game
 from streaming.obs import POSTER_FADE_SECONDS, POSTER_MUSIC_FADE_FILTER, configure_backgrounds, poster_scene, poster_message
 
 
@@ -269,7 +269,7 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
     from core.winmemory import process_mutex
 
     with process_mutex('Local\\GrandTheftWalkManager', 'A managed session is already running.'):
-        dev_game = game if mode == 'dev' and game is not None and game not in ACTIVE_GAMES else None
+        dev_game = game if mode == 'dev' and game is not None and game not in CLASSIC_GAMES else None
         schedule_name = f'{mode}-{dev_game}' if dev_game else mode
         schedule_path = ROOT / 'runtime' / f'schedule-{schedule_name}'
         if dev_game:
