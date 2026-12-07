@@ -291,7 +291,7 @@ class ChatBot:
             self.water_started = self.water_observed = self.water_dry_since = None
             self.water_seconds, self.water_vote_sent = 0., False
         game = state.get('game', getattr(getattr(self.control, 'game', None), 'id', None))
-        if game != 'san_andreas' or not command_supported(state, 'respawn'):
+        if game not in ('san_andreas', 'gta_v') or not command_supported(state, 'respawn'):
             self.water_observed = None
             return []
         if not state.get('in_water'):

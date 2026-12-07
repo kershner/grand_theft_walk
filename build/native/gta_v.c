@@ -16,7 +16,8 @@
 #define SWITCHING 128
 #define ONLINE 256
 #define CLIMBING 512
-#define MOVEMENT_FLAGS (AIRBORNE | WATER | CLIMBING)
+#define LANDING 1024
+#define MOVEMENT_FLAGS (AIRBORNE | WATER | CLIMBING | LANDING)
 #define RECOVERY_JUMP 32
 #define NORMAL_JUMP 64
 
@@ -32,6 +33,7 @@ typedef struct {
     Vector position;
     float heading, camera_heading, camera_pitch, vertical_speed;
     char place[64];
+    DWORD weekday, clock_minutes, weather;
 } WorldState;
 typedef struct {
     volatile LONG request, complete;
@@ -43,12 +45,22 @@ typedef struct {
     Vector position;
     float heading;
 } CheckpointState;
+typedef struct {
+    volatile LONG request, complete;
+    DWORD heartbeat, ped, model;
+} RespawnState;
+typedef struct {
+    volatile DWORD enabled, heartbeat;
+} PlayerOption;
 
-typedef char WorldSize[sizeof(WorldState) == 136 ? 1 : -1];
-__declspec(dllexport) InputState GTWInput = {3, 0, GAME_ID};
+typedef char WorldSize[sizeof(WorldState) == 148 ? 1 : -1];
+__declspec(dllexport) InputState GTWInput = {6, 0, GAME_ID};
 __declspec(dllexport) WorldState GTWWorld;
 __declspec(dllexport) CameraState GTWCamera;
 __declspec(dllexport) CheckpointState GTWCheckpoint;
+__declspec(dllexport) RespawnState GTWRespawn;
+__declspec(dllexport) PlayerOption GTWProtection;
+__declspec(dllexport) PlayerOption GTWPeaceful;
 
 static void (*native_init)(uint64_t);
 static void (*native_push)(uint64_t);
@@ -117,10 +129,13 @@ static void update_world(WorldState *world, DWORD now) {
             || INT(0x991251AFC3981F84) || INT(0x47E4E977581C5B55, ped))
         world->flags |= BLOCKED;
     if (INT(0x997ABD671D25CA0B, ped, 1)) world->flags |= VEHICLE;
-    if (INT(0x886E37EC497200B6, ped) || INT(0xFB92A102F1C4DFA3, ped))
+    if (INT(0x886E37EC497200B6, ped) || INT(0xFB92A102F1C4DFA3, ped)
+            || INT(0xCEDABC5900A0BF97, ped))  /* IS_PED_JUMPING */
         world->flags |= AIRBORNE;
-    if (INT(0x53E8CB4F48BFE623, ped))  /* IS_PED_CLIMBING */
+    if (INT(0x53E8CB4F48BFE623, ped) || INT(0x117C70D1F5730B5E, ped))  /* climbing or vaulting */
         world->flags |= AIRBORNE | CLIMBING;
+    if (INT(0x412F1364FA066CFB, ped) || INT(0x2A74E1D5F2F00EEC, ped))  /* landing or getting up */
+        world->flags |= LANDING;
     if (INT(0xCFB0A0D8EDD145A3, ped)) world->flags |= WATER;
     if (INT(0x3317DEDB88C95038, ped, 1)) world->flags |= DEAD;
     world->timer = INT(0x9CD27B0045628463);
@@ -139,15 +154,16 @@ static void update_world(WorldState *world, DWORD now) {
     /* The native entity position is the capsule origin; the walker uses feet. */
     if (!(world->flags & (VEHICLE | WATER))) {
         float height = FLOAT(0x1DD55701034110E5, ped);
-        world->position.z -= (!(world->flags & AIRBORNE) && height > 0.2f && height < 1.5f) ? height : 0.95f;
+        world->position.z -= (!(world->flags & (AIRBORNE | LANDING)) && height > 0.2f && height < 1.5f)
+            ? height : 0.95f;
     }
-    static DWORD place_at;
-    if (!world->place[0] || now - place_at >= 950) {
+    static DWORD metadata_at;
+    if (!metadata_at || now - metadata_at >= 950) {
         DWORD street = 0, crossing = 0;
         CALL(0x2EB41072B4C1E4C0, float_arg(world->position.x), float_arg(world->position.y),
              float_arg(world->position.z), PTR(&street), PTR(&crossing));
         const char *place = (const char *)(uintptr_t)CALL(0xD0EF8A959B8A4CB9, street)[0];
-        if (!place || !*place) {
+        if (!place || !*place || !strcmp(place, "NULL")) {
             const char *zone = (const char *)(uintptr_t)CALL(0xCD90657D4C30E1CA,
                 float_arg(world->position.x), float_arg(world->position.y), float_arg(world->position.z))[0];
             if (zone && *zone) place = (const char *)(uintptr_t)CALL(0x7B5280EBA9840C72, PTR(zone))[0];
@@ -157,13 +173,52 @@ static void update_world(WorldState *world, DWORD now) {
         } else {
             world->place[0] = 0;
         }
-        place_at = now;
+        world->weekday = INT(0xD972E4BD7AEB235F);  /* GET_CLOCK_DAY_OF_WEEK */
+        world->clock_minutes = 60 * INT(0x25223CA6B4D20B7F) + INT(0x13D2B8ADD79640F2);
+        DWORD previous_weather = 0, next_weather = 0;
+        float blend = 0;
+        CALL(0xF3BBE884A14BB413, PTR(&previous_weather), PTR(&next_weather), PTR(&blend));
+        world->weather = next_weather && (blend >= 0.5f || !previous_weather)
+            ? next_weather : previous_weather;
+        metadata_at = now;
     }
 }
 
+static void update_protection(const WorldState *world) {
+    static BOOL active, previously_invincible;
+    if (!(world->flags & LOADED)) return;
+    int player = INT(0x4F8644AF03D0E0D6);
+    DWORD heartbeat = GTWProtection.heartbeat;
+    BOOL enabled = GTWProtection.enabled && GetTickCount() - heartbeat < 1000;
+    if (enabled) {
+        BOOL invincible = INT(0xB721981B2B939E07, player);
+        if (!active) previously_invincible = invincible;
+        if (!invincible) CALL(0x239528EACDC3E7DE, player, 1);  /* SET_PLAYER_INVINCIBLE */
+    } else if (active && !previously_invincible) {
+        CALL(0x239528EACDC3E7DE, player, 0);
+    }
+    active = enabled;
+}
+
+static void update_peaceful(const WorldState *world, DWORD now) {
+    static BOOL active;
+    if (!(world->flags & LOADED)) return;
+    DWORD heartbeat = GTWPeaceful.heartbeat;
+    BOOL enabled = GTWPeaceful.enabled && now - heartbeat < 2000;
+    if (enabled || active) {
+        int player = INT(0x4F8644AF03D0E0D6);  /* PLAYER_ID */
+        CALL(0x8EEDA153AD141BA4, player, enabled);  /* SET_EVERYONE_IGNORE_PLAYER */
+        CALL(0x32C62AA929C2DA6A, player, enabled);  /* SET_POLICE_IGNORE_PLAYER */
+        if (enabled && world->wanted) {
+            CALL(0xB302540597885499, player);  /* CLEAR_PLAYER_WANTED_LEVEL */
+        }
+    }
+    active = enabled;
+}
+
 static void update_input(const WorldState *world, DWORD now) {
-    static DWORD seen_x, seen_y, last_ped;
-    static BOOL walking, jump_held, recovery_attempted;
+    static DWORD seen_x, seen_y, gait_ped, normal_started;
+    static BOOL jump_held, recovery_attempted, normal_pending, normal_attempted;
     DWORD x = GTWInput.mouse_x, y = GTWInput.mouse_y;
     LONG dx = (LONG)(x - seen_x), dy = (LONG)(y - seen_y);
     seen_x = x;
@@ -172,17 +227,25 @@ static void update_input(const WorldState *world, DWORD now) {
     int playable = (world->flags & ~MOVEMENT_FLAGS) == LOADED;
     DWORD buttons = GTWInput.buttons;
     DWORD direction = buttons & 3;
-    int active = playable && GTWInput.enabled && now - GTWInput.heartbeat < 500;
+    DWORD heartbeat = GTWInput.heartbeat;
+    int active = playable && GTWInput.enabled && GetTickCount() - heartbeat < 500;
     int move = active && (direction == 1 || direction == 2);
+    BOOL grounded = !(world->flags & MOVEMENT_FLAGS);
     BOOL jump_pressed = active && (buttons & 4);
-    BOOL jump = jump_pressed && !jump_held && !(world->flags & (AIRBORNE | WATER));
+    BOOL jump = jump_pressed && !jump_held && grounded;
     jump_held = jump_pressed;
     BOOL recovery = active && (buttons & RECOVERY_JUMP);
+    BOOL normal = active && (buttons & NORMAL_JUMP);
     if (!recovery) recovery_attempted = FALSE;
-    if (walking && (!move || last_ped != world->ped || (world->flags & WATER))) {
-        if ((world->flags & LOADED) && last_ped == world->ped)
-            CALL(0x433083750C5E064A, last_ped, float_arg(3.0f));
-        walking = FALSE;
+    if (!normal) normal_pending = normal_attempted = FALSE;
+    BOOL recovery_jump = recovery && !recovery_attempted && grounded;
+    BOOL ground_walk = move && grounded && !jump && !recovery_jump && !normal;
+    if (gait_ped && (world->flags & LOADED) && (!ground_walk || gait_ped != world->ped)) {
+        if (INT(0x7239B21A38F536BA, gait_ped)) {  /* DOES_ENTITY_EXIST */
+            CALL(0x433083750C5E064A, gait_ped, float_arg(3.0f));
+            CALL(0x085BF80FA50A39D1, gait_ped, float_arg(1.0f));
+        }
+        gait_ped = 0;
     }
     if (!playable) return;
 
@@ -199,28 +262,34 @@ static void update_input(const WorldState *world, DWORD now) {
     if (dy) {
         CALL(0xE8A25867FBA3B05E, 0, 2, float_arg(clamp(dy * 0.35f, -1, 1)));
     }
-    BOOL recovery_jump = recovery && !recovery_attempted && !(world->flags & MOVEMENT_FLAGS);
-    if (recovery_jump) {
+    if (normal_pending && (world->flags & AIRBORNE)) normal_attempted = TRUE;
+    BOOL normal_fallback = FALSE;
+    if (normal && grounded && !normal_attempted) {
+        if (!normal_pending) normal_started = now;
+        normal_pending = TRUE;
+        normal_fallback = now - normal_started >= 80;
+        if (!normal_fallback) {
+            /* Give ordinary input a chance to select a vault before assigning a jump task. */
+            CALL(0xE8A25867FBA3B05E, 0, 22, float_arg(1.0f));  /* INPUT_JUMP */
+        }
+    }
+    if (recovery_jump || normal_fallback) {
         float heading = world->camera_heading;
         if (heading < 0) heading += 360.0f;
         CALL(0x8E2530AA8ADA980E, world->ped, float_arg(heading));  /* SET_ENTITY_HEADING */
-        recovery_attempted = TRUE;
+        recovery_attempted |= recovery_jump;
+        normal_attempted |= normal_fallback;
     }
-    if ((buttons & NORMAL_JUMP) && !(world->flags & WATER)) {
-        /* Use ordinary jump input so the game can choose to vault or climb. */
-        CALL(0xE8A25867FBA3B05E, 0, 22, float_arg(1.0f));  /* INPUT_JUMP */
-    } else if (recovery_jump || jump) {
-        CALL(0x0AE4086104E067B1, world->ped, 1, 1, 0);  /* TASK_JUMP with super jump */
+    if (normal_fallback || recovery_jump || jump) {
+        CALL(0x0AE4086104E067B1, world->ped, 1, !normal_fallback, 0);  /* TASK_JUMP */
     }
     if (move) {
         int on_land = !(world->flags & WATER);
         int slow_walk = on_land && world->camera_mode == 4;
-        if (on_land) {
+        if (ground_walk) {
             CALL(0x433083750C5E064A, world->ped, float_arg(slow_walk ? 0.60f : 1.0f));
-            if (slow_walk)
-                CALL(0x085BF80FA50A39D1, world->ped, float_arg(0.55f));  /* per-frame gait speed */
-            last_ped = world->ped;
-            walking = TRUE;
+            CALL(0x085BF80FA50A39D1, world->ped, float_arg(slow_walk ? 0.55f : 1.0f));
+            gait_ped = world->ped;
         }
         float stride = slow_walk ? 0.50f : 1.0f;
         CALL(0xE8A25867FBA3B05E, 0, 31, float_arg(direction == 1 ? -stride : stride));
@@ -243,6 +312,42 @@ static void restore_checkpoint(const WorldState *world, DWORD now) {
     InterlockedExchange(&GTWCheckpoint.complete, request);
 }
 
+static void update_respawn(const WorldState *world, DWORD now) {
+    /* Stock Story Mode restart points registered in standard_global_init. */
+    static const float hospitals[][4] = {
+        {-449.7836f, -341.3995f, 33.5024f, 83.1352f},
+        {341.4144f, -1396.291f, 31.5098f, 47.53f},
+        {360.7675f, -583.4315f, 27.8269f, 276.9074f},
+        {1838.495f, 3672.222f, 33.2783f, 206.5448f},
+        {-242.2981f, 6325.233f, 31.4271f, 335.2387f},
+    };
+    static BOOL active, seen_dead;
+    static DWORD started;
+    BOOL playable = (world->flags & (LOADED | PAUSED | BLOCKED | DEAD)) == LOADED;
+    if (active) {
+        seen_dead |= (world->flags & DEAD) != 0;
+        if ((playable && seen_dead) || now - started >= 30000) {
+            CALL(0xA2716D40842EAF79);  /* CLEAR_RESTART_COORD_OVERRIDE */
+            active = FALSE;
+        }
+    }
+
+    LONG request = GTWRespawn.request;
+    if (!request || request == GTWRespawn.complete) return;
+    if (!active && playable && world->health && now - GTWRespawn.heartbeat <= 1000
+            && GTWRespawn.ped == world->ped && GTWRespawn.model == world->model) {
+        int index = INT(0xD53343AA4FB7DD28, 0, sizeof(hospitals) / sizeof(hospitals[0]));
+        const float *hospital = hospitals[index];
+        CALL(0x706B5EDCAA7FA663, float_arg(hospital[0]), float_arg(hospital[1]),
+             float_arg(hospital[2]), float_arg(hospital[3]));  /* SET_RESTART_COORD_OVERRIDE */
+        CALL(0x6B76DC1F3AE6E6A3, world->ped, 0, 0, 0);  /* SET_ENTITY_HEALTH */
+        active = TRUE;
+        seen_dead = FALSE;
+        started = now;
+    }
+    InterlockedExchange(&GTWRespawn.complete, request);
+}
+
 static void script_main(void) {
     WorldState world = {0};
     GTWInput.status = 1;
@@ -253,7 +358,10 @@ static void script_main(void) {
         memcpy((char *)&GTWWorld + sizeof(LONG), (char *)&world + sizeof(LONG), sizeof(world) - sizeof(LONG));
         InterlockedIncrement(&GTWWorld.sequence);
         if (world.flags & ONLINE) return;
+        update_protection(&world);
+        update_peaceful(&world, now);
         restore_checkpoint(&world, now);
+        update_respawn(&world, now);
         update_input(&world, now);
         script_wait(0);
     }

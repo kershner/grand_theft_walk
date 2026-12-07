@@ -161,10 +161,11 @@ class NativeTerrain:
 class TerrainNavigator:
     """Ground and corridor checks shared by hazard avoidance and detour completion."""
 
-    def __init__(self, sensor, *, can_swim=False, water=None, cautious_water=False):
+    def __init__(self, sensor, *, can_swim=False, water=None, cautious_water=False, detect_sliding=False):
         self.sensor, self.can_swim = sensor, can_swim
         self.water = water
         self.cautious_water = cautious_water
+        self.detect_sliding = detect_sliding
         self.reset()
 
     def reset(self):
@@ -315,7 +316,8 @@ class WalkingPilot:
         self.water_encounters = deque(maxlen=12)
         self.water_retreats = deque(maxlen=8)
         self.water_escape = None
-        self.walking_speed = WalkingSpeed(forward_only=self.progress_only)
+        self.walking_speed = WalkingSpeed(forward_only=self.progress_only,
+                                          detect_sliding=getattr(self.terrain, 'detect_sliding', False) is True)
         self.alignment_stall = None
         self.slow_turns = 0
         self.sliding_turns = 0
@@ -914,7 +916,8 @@ class WalkingPilot:
         self.blocked_forward_position = self.restore_probe = self.water_probe = None
         self.water_check_at = 0.
         self.distance_since_recovery = 0.
-        self.walking_speed = WalkingSpeed(forward_only=self.progress_only)
+        self.walking_speed = WalkingSpeed(forward_only=self.progress_only,
+                                          detect_sliding=getattr(self.terrain, 'detect_sliding', False) is True)
         self.alignment_stall = None
         self.last_position = position
         self.terrain.reset()

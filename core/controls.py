@@ -340,6 +340,7 @@ class HighJump:
         if action == 'jump' and request.get('recovery'):
             if request.get('normal'):
                 key = self.normal_key
+                press_seconds = getattr(type(self.game), 'NORMAL_JUMP_PRESS_SECONDS', .12)
             else:
                 key = self.recovery_key
                 press_seconds = getattr(type(self.game), 'RECOVERY_JUMP_PRESS_SECONDS', .12)
@@ -424,7 +425,9 @@ class Respawn:
         if state.get("ready"):
             dead = state.get("health", 1) <= 0
             if dead and not self.was_dead and not self.active:
-                random_hospital(self.game.mem, self.game.mem.profile.id)
+                game = self.game.mem.profile.id
+                if game in RESTART_OVERRIDES:
+                    random_hospital(self.game.mem, game)
             self.was_dead = dead
         if self.active:
             living = bool(state.get("ready") and state.get("health", 0) > 0

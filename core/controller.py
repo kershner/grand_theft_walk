@@ -209,7 +209,9 @@ class Walking:
         if action.phase == 'failed':
             self.finish_jump(state, now)
             return None
-        if airborne or (action.phase in ('takeoff', 'airborne', 'settling') and abs(state.get('vertical_speed', 0)) > .03):
+        airborne_by_speed = ('landing' not in state and action.phase in ('takeoff', 'airborne', 'settling')
+                             and abs(state.get('vertical_speed', 0)) > .03)
+        if airborne or airborne_by_speed:
             action.phase, action.started = 'airborne', now
         elif action.phase == 'back':
             if math.dist(position[:2], action.origin[:2]) >= back_distance or age >= back_timeout:
@@ -398,7 +400,7 @@ class Walking:
                     self.pilot.forward_heading = facing
         elif self.mode == 'free' and self.pilot.phase == 'walking' and not self.pilot.water_turn:
             self.pilot.course = self.pilot.forward_heading = facing
-        previous_stalls = self.pilot.stalls
+        previous_stalls, previous_turns = self.pilot.stalls, self.pilot.turns
         course, moving, status = self.pilot.tick(state, now,
             can_jump=self.jump_supported and jumps_here < JUMP_LIMIT_PER_FIVE_MINUTES,
             commanded=self.commanded)
@@ -408,7 +410,7 @@ class Walking:
                                           recovery=True, normal_jump=normal_jump)
             return self.jump_motion(state, now)
         stalled = self.pilot.stalls > previous_stalls
-        if progress_only and stalled:
+        if progress_only and self.pilot.turns > previous_turns:
             self.aligning = True
             self.smooth_turn.reset()
         if stalled and self.pilot.attempts == self.pilot.backoff_attempt and not in_water:
@@ -646,7 +648,7 @@ class Controller:
             self.settings["protection"]
             and state["health"] > 0
             and state["player_state"] == 0
-            and not state.get("in_water", False)
+            and (not state.get("in_water", False) or getattr(self.backend, "PROTECT_IN_WATER", False))
         ):
             self.backend.apply_protection(self.game, self.protection, state)
         elif self.protection is not None and self.protection.entries:
@@ -829,7 +831,8 @@ class Controller:
                 self.movement.recovery_jump_request = None
         if self.view:
             self.view.tick(self.settings.get("view"), state, now, saving=saving,
-                           explore=self.settings['mode'] == 'explore' and not state.get('interior'))
+                           explore=self.settings['walking'] and self.settings['mode'] == 'explore'
+                           and not state.get('interior'))
         self.missions.tick(state, now, can_control(state), saving)
         if state.get("ready"):
             self.update_game(state, now, saving)

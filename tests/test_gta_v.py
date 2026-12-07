@@ -4,8 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from core.controls import HighJump, can_control
-from core.controller import Walking
+from core.controls import HighJump, Respawn, can_control
+from core.controller import JumpAction, Walking
 from core.navigation import angle_delta
 from core.runtime import control_request
 from core.winmemory import module_export
@@ -45,7 +45,7 @@ class GTAVTests(StateTestCase):
         def publish(flags, model=0x9B22DBAF, heartbeat=700):
             memory.read.return_value = game.WORLD.pack(
                 4, heartbeat, flags, 34, model, 0, 200, 0, 0, 500, 1,
-                1.0, 2.0, 3.0, 45.0, 90.0, 0.0, 0.0, b"Mount Chiliad",
+                1.0, 2.0, 3.0, 45.0, 90.0, 0.0, 0.0, b"Mount Chiliad", 2, 15 * 60 + 7, 0x54A69840,
             )
             return adapter.snapshot()
 
@@ -54,6 +54,14 @@ class GTAVTests(StateTestCase):
             self.assertTrue(can_control(franklin))
             self.assertEqual(franklin["character"], "Franklin")
             self.assertAlmostEqual(franklin["camera_heading"], math.pi / 2)
+            self.assertEqual(adapter.location(franklin), {
+                "places": ["Franklin", "Mount Chiliad"], "heading": "west",
+                "date": "Tuesday", "time": "3:07 PM", "weather": "Rain",
+            })
+            landing = publish(game.LOADED | game.LANDING)
+            self.assertTrue(landing["landing"])
+            self.assertFalse(landing["standing"])
+            self.assertFalse(landing["in_air"])
             for flag in (game.PAUSED, game.BLOCKED, game.VEHICLE, game.DEAD):
                 self.assertFalse(can_control(publish(game.LOADED | flag)))
             self.assertFalse(publish(game.SWITCHING)["ready"])
@@ -65,6 +73,57 @@ class GTAVTests(StateTestCase):
             self.assertNotEqual(trevor["identity"], franklin["identity"])
         with patch.object(game.k32, "GetTickCount", return_value=1800):
             self.assertFalse(publish(game.LOADED)["ready"])
+
+    def test_location_uses_twelve_hour_time_at_midnight_and_noon(self):
+        state = {"camera_heading": 0, "character": "Franklin", "place": "", "weekday": 0, "weather_hash": 0}
+        for minutes, expected in ((0, "12:00 AM"), (9 * 60 + 5, "9:05 AM"), (12 * 60, "12:00 PM")):
+            with self.subTest(minutes=minutes):
+                self.assertEqual(game.Game.location(dict(state, clock_minutes=minutes))["time"], expected)
+        self.assertNotIn("time", game.Game.location(dict(state, clock_minutes=24 * 60)))
+
+    def test_peaceful_mode_refreshes_bridge_heartbeat_and_restores_switch(self):
+        self.assertTrue(game.CAPABILITIES.peaceful)
+        memory = MemoryFixture()
+        adapter = game.Game(memory)
+        changes = game.RuntimeChanges(memory)
+        address = 0x4000
+        memory.write(address, bytes(8))
+        with patch.object(memory, "module", create=True) as module, \
+                patch.object(game, "module_export", return_value=address) as export, \
+                patch.object(game.k32, "GetTickCount", side_effect=(1000, 1751)):
+            game.apply_peaceful_mode(adapter, changes)
+            self.assertEqual(memory.read(address, 8), struct.pack("<II", 1, 1000))
+            game.apply_peaceful_mode(adapter, changes)
+            self.assertEqual(memory.read(address, 8), struct.pack("<II", 1, 1751))
+            export.assert_called_once_with(memory, module.return_value, "GTWPeaceful", 8)
+        self.assertEqual(changes.restore(), [])
+        self.assertEqual(memory.u32(address), 0)
+
+    def test_approved_respawn_queues_once_for_the_current_story_character(self):
+        self.assertTrue(game.CAPABILITIES.respawn)
+        memory = MemoryFixture()
+        memory.profile = GAMES["gta_v"]
+        adapter = game.Game(memory)
+        protection = Mock()
+        protection.restore.return_value = []
+        respawn = Respawn(adapter, protection, "session")
+        request = dict(control_request(), session="session")
+        ready = {"ready": True, "foreground": True, "health": 200, "player_state": 0,
+                 "ped": 34, "model": 0x9B22DBAF, "controls_disabled": False}
+        dead = dict(ready, health=0, player_state=1, controls_disabled=True)
+        address = 0x4000
+        memory.write(address, struct.pack("<5I", 0xffffffff, 0xffffffff, 0, 0, 0))
+
+        with patch.object(memory, "module", create=True), \
+                patch.object(game, "module_export", return_value=address) as export, \
+                patch.object(game.k32, "GetTickCount", return_value=1000):
+            self.assertTrue(respawn.tick(request, ready, 1))
+            self.assertTrue(respawn.tick(request, dead, 2))
+            self.assertFalse(respawn.tick(request, ready, 3))
+            self.assertFalse(respawn.tick(None, dead, 4))
+            self.assertEqual(memory.unpack(address, "5I"), (1, 0xffffffff, 1000, ready["ped"], ready["model"]))
+            export.assert_called_once_with(memory, memory.module.return_value, "GTWRespawn", 20)
+        protection.restore.assert_called_once_with()
 
     def test_checkpoint_keeps_the_last_safe_position_per_character(self):
         with TemporaryDirectory() as folder:
@@ -135,12 +194,12 @@ class GTAVTests(StateTestCase):
                          "controls_disabled": False, "in_vehicle": False}
                 now = 0.
 
-                def step(count=1, distance=0., sideways=0.):
+                def step(count=1, distance=0.):
                     nonlocal now
                     for _ in range(count):
                         heading = state["camera_heading"]
-                        state["position"]["x"] += -math.sin(heading) * distance + math.cos(heading) * sideways
-                        state["position"]["y"] += math.cos(heading) * distance + math.sin(heading) * sideways
+                        state["position"]["x"] -= math.sin(heading) * distance
+                        state["position"]["y"] += math.cos(heading) * distance
                         with patch("core.controller.time.monotonic", return_value=now):
                             walker.tick(state, True, mode)
                         now += .25
@@ -156,7 +215,7 @@ class GTAVTests(StateTestCase):
                 self.assertEqual(walker.pilot.attempts, 0)
                 self.assertEqual(walker.pilot.route_changes, 0)
                 self.assertEqual(keys.return_value.set.call_args.args[0], {"forward"})
-                step(12, sideways=.25)
+                step(12)
                 self.assertEqual(walker.pilot.attempts, 1)
                 self.assertEqual(keys.return_value.set.call_args.args[0], {"forward"})
                 keys.return_value.turn.assert_not_called()
@@ -218,3 +277,41 @@ class GTAVTests(StateTestCase):
                 self.assertEqual(walker.pilot.attempts, 1)
                 self.assertEqual(keys.return_value.set.call_args.args[0], {"forward"})
                 self.assertTrue(walker.recovery_jump_request["normal"])
+
+    def test_slide_steers_without_spending_a_jump_attempt(self):
+        with patch("core.controller.Keys") as keys:
+            walker = Walking(bindings=game.WALK_KEYS, turn_multiplier=game.TURN_MULTIPLIER,
+                             turn_alignment=game.TURN_ALIGNMENT)
+        walker.terrain = game.make_terrain(None)
+        walker.jump_supported = True
+        state = {"position": {"x": 0., "y": 0., "z": 0.}, "heading": 0., "camera_heading": 0.,
+                 "standing": True, "ready": True, "foreground": True, "paused": False,
+                 "health": 200, "player_state": 0, "controls_disabled": False, "in_vehicle": False}
+        for tick in range(20):
+            state["position"].update(x=min(tick, 13) * .19, y=min(tick, 13) * .25)
+            with patch("core.controller.time.monotonic", return_value=tick * .25):
+                walker.tick(state, True, "explore")
+        self.assertEqual(walker.pilot.sliding_turns, 1)
+        self.assertEqual(walker.pilot.attempts, 0)
+        self.assertIsNone(walker.recovery_jump_request)
+        self.assertTrue(walker.aligning)
+        self.assertAlmostEqual(walker.pilot.course, -math.atan2(.19, .25))
+        keys.return_value.turn.assert_called()
+
+    def test_downhill_motion_does_not_extend_a_landing(self):
+        with patch("core.controller.Keys"):
+            walker = Walking(bindings=game.WALK_KEYS)
+        walker.terrain = game.make_terrain(None)
+        state = {"position": {"x": 0., "y": 0., "z": 0.}, "heading": 0., "camera_heading": 0.,
+                 "standing": True, "ready": True, "foreground": True, "paused": False,
+                 "health": 200, "player_state": 0, "ped_state": 0, "controls_disabled": False,
+                 "in_vehicle": False, "landing": False, "vertical_speed": -.2}
+        with patch("core.controller.time.monotonic", return_value=0.):
+            walker.tick(state, True)
+        walker.jump_action = JumpAction("airborne", 0., (0., 0., 4.))
+        for tick in range(1, 22):
+            state["position"].update(y=tick * .2, z=-tick * .05)
+            with patch("core.controller.time.monotonic", return_value=tick * .25):
+                walker.tick(state, True)
+        self.assertIsNone(walker.jump_action)
+        self.assertTrue(walker.commanded)

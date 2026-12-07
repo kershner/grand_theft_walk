@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from chat.dev import create_app
 from core.files import write_state, read_state
 from games import Capabilities
+from games.gta_v.game import CAPABILITIES as GTA_V_CAPABILITIES
 
 
 class ChatFixture(StateTestCase):
@@ -366,6 +367,30 @@ class GTAIIIChatIntegrationTests(ChatProtocolContract, ChatFixture):
     """Backend-sensitive interaction contract with simulated GTA III controller reports."""
 
     game = "gta_iii"
+
+
+class GTAVChatIntegrationTests(ChatFixture):
+    game = "gta_v"
+
+    def test_swimming_vote_waits_for_two_minutes_without_a_command_and_cancels_on_land(self):
+        self.state.update(capabilities=GTA_V_CAPABILITIES.report(), in_water=True)
+        self.write("state", self.state)
+        bot = self.app.extensions["gtw_bot"]
+        for now in range(0, 150, 5):
+            self.assertEqual(bot.poll_events(include_announcements=False, now=now), [])
+            if now == 30:
+                with patch("chat.bot.time.monotonic", return_value=now):
+                    self.command("info")
+        messages = bot.poll_events(include_announcements=False, now=150)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Two minutes swimming", messages[0])
+        self.assertIn("(Yes: 1 | No: 0)", messages[0])
+        self.assertEqual(self.timer.call_args.args[0], 60)
+
+        self.write("state", dict(self.state, in_water=False, standing=True))
+        self.timer.call_args.args[1]()
+        self.assertNotIn("respawn", self.control())
+        self.assertIn("Automatic respawn cancelled: player is back on land.", self.client.get("/chat").json["messages"])
 
 
 if __name__ == "__main__":

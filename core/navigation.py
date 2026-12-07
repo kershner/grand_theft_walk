@@ -175,8 +175,9 @@ class WalkingSpeed:
 
     MIN_NORMAL_SPEED = .65
 
-    def __init__(self, *, forward_only=False):
+    def __init__(self, *, forward_only=False, detect_sliding=False):
         self.forward_only = forward_only
+        self.detect_sliding = detect_sliding
         self.forward_origin = None
         self.forward_progress = 0.
         self.samples = deque()
@@ -256,7 +257,7 @@ class WalkingSpeed:
             self.expected = sorted(self.normal)[len(self.normal) // 2]
         # A complete stall retains jump/turn recovery. Sliding aligns the pilot
         # with measured travel, with a full window before another correction.
-        if ((self.sliding or (not steady_pace and .2 <= self.speed < self.threshold
+        if ((self.sliding or (not self.forward_only and not steady_pace and .2 <= self.speed < self.threshold
                              and .2 <= recent_speed < self.threshold))
                 and now - self.last_correction >= 4):
             self.last_correction = now
@@ -287,7 +288,8 @@ class WalkingSpeed:
             self.origin, self.stalled_for = position, 0.
         else:
             self.stalled_for += dt
-        if not self.forward_only and self.observe(position, now, heading, wall_following=wall_following):
+        if ((not self.forward_only or self.detect_sliding)
+                and self.observe(position, now, heading, wall_following=wall_following)):
             return 'sliding' if self.sliding else 'slow'
         if self.stalled_for >= 3:
             self.origin, self.stalled_for = position, 0.
