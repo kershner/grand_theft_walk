@@ -12,11 +12,35 @@ from core.winmemory import module_export
 from games import ACTIVE_GAMES, CLASSIC_GAMES, GAMES
 from games.gta_v import game
 from games.gta_v.checkpoint import Autosave, read_checkpoint
+from games.gta_v.launch import Startup
 from streaming.launch import poll_live_game
 from tests.fixtures import MemoryFixture, StateTestCase, bridge_exports
 
 
 class GTAVTests(StateTestCase):
+    def test_attaching_to_running_story_mode_restores_only_if_indoors(self):
+        memory = Mock()
+        state_dir = Path("custom-state")
+        saved = ((100, 200, 30), 1.5)
+        for interior in (0, 4866):
+            state = dict(interior=interior, character="Franklin", model=0x9B22DBAF,
+                         position=dict(x=7, y=536, z=175))
+            with (
+                self.subTest(interior=interior),
+                patch.object(Startup, "wait_for_story_mode", return_value=state) as wait_for_story_mode,
+                patch.object(Startup, "wait", return_value="restored"),
+                patch("games.gta_v.launch.read_checkpoint", return_value=saved) as checkpoint,
+                patch("games.gta_v.launch.request_restore", return_value=(0x10000, 1)) as restore,
+            ):
+                game.prepare_attach(memory, state_dir)
+                wait_for_story_mode.assert_called_once_with(allow_indoor=True)
+                if interior:
+                    checkpoint.assert_called_once_with(state_dir, "Franklin")
+                    restore.assert_called_once_with(memory, memory.module.return_value, state["model"], *saved)
+                else:
+                    checkpoint.assert_not_called()
+                    restore.assert_not_called()
+
     def test_gta_v_is_available_in_production_with_its_steam_profile(self):
         self.assertEqual(GAMES["gta_v"].steam_app_id, 271590)
         self.assertEqual(GAMES["gta_v"].title, "GTA V")

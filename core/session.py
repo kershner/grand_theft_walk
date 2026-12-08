@@ -149,7 +149,7 @@ def run(args, game, pid=None):
                            "A walker controller is already attached to this game."):
             prepare_attach = getattr(backend, "prepare_attach", None)
             if pid is None and prepare_attach is not None:
-                prepare_attach(memory)
+                prepare_attach(memory, args.state_dir)
             graph_loader = (lambda mem: PedestrianGraph.load(mem.exe.parent)) if game == "san_andreas" else backend.load_graph
             controller = Controller(memory, args, backend=backend, graph_loader=graph_loader,
                                     autosave_factory=getattr(backend, "Autosave", None))
@@ -218,7 +218,7 @@ def launch(game, startup_type, argv=None):
         prepared = False
         try:
             try:
-                deadline = launched_at + (min(args.timeout, 90) if external_launch else 30)
+                deadline = launched_at + (args.timeout if external_launch else 30)
                 while time.monotonic() < deadline and (process is None or process.poll() is None):
                     pids = list(game_pids(game))
                     pid = process.pid if process is not None else None

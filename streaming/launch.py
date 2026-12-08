@@ -166,7 +166,7 @@ class ManagedGames:
                 command = [*command, '--allow-other-games', '--wait-to-walk', '--timeout', str(timeout)]
             # These processes intentionally survive supervisor shutdown.
             child = subprocess.Popen(command, cwd=directory)
-            # The launcher also has up to 30 seconds to find its new process
+            # Classic launchers have up to 30 seconds to find their process
             # and up to 10 to close it after a failed startup.
             self.loading = control, child, time.monotonic() + timeout + 45
         else:

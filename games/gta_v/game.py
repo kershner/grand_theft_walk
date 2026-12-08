@@ -72,10 +72,10 @@ def load_graph(memory):
     return None
 
 
-def prepare_attach(memory):
+def prepare_attach(memory, state_dir):
     from games.gta_v.launch import Startup
 
-    Startup(memory, timeout=600).wait_for_story_mode()
+    Startup(memory, timeout=600).prepare(state_dir, restore_checkpoint_outdoors=False)
 
 
 class Game:

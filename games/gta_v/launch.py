@@ -55,8 +55,10 @@ class Startup(StartupWait):
         return self.wait("Waiting for controllable GTA V Story Mode. Check Landing Page and Startup Flow if needed.",
                          free_roam, allow_background=True)
 
-    def prepare(self, state_dir):
+    def prepare(self, state_dir, *, restore_checkpoint_outdoors=True):
         state = self.wait_for_story_mode(allow_indoor=True)
+        if not state["interior"] and not restore_checkpoint_outdoors:
+            return "GTA V outdoor Story Mode session"
         saved = read_checkpoint(state_dir, state["character"])
         if not saved and not state["interior"]:
             return "GTA V Story Mode save"
