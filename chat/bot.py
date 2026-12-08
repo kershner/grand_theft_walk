@@ -4,9 +4,11 @@ import logging
 import math
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
-from core.files import read_state
+from core.config import BroadcastSchedule
+from core.files import read_state, write_state
 from core.formatting import duration_text
 from core.missions import CommandVoting
 from core.radio import RANDOM_INTERVAL_SECONDS
@@ -128,6 +130,7 @@ class ChatBot:
         self.next_announcement_at = None
         self.announcement_index = 0
         self.warned_slot = None
+        self.announced_midpoint = None
         self.announced_ending = None
         self.runtime_lock = threading.Lock()
         self.runtime_stop = threading.Event()
@@ -430,6 +433,43 @@ class ChatBot:
     def _schedule(self):
         return read_schedule(self.schedule_record)
 
+    def _midpoint_announcement(self, schedule, now):
+        slot = schedule.get('slot_id')
+        if not slot or slot == self.announced_midpoint:
+            return []
+        midpoint = schedule.get('midpoint_remaining')
+        if midpoint is None and 'session_seconds' in schedule:
+            midpoint = schedule['session_seconds'] / 2
+        starts_at = schedule.get('next_start_at')
+        if midpoint is None or starts_at is None or not 0 < schedule['deadline'] - now <= midpoint:
+            return []
+        if starts_at <= now or not schedule.get('next_game'):
+            return []
+
+        title = get_game(schedule['next_game']).title
+        final = schedule.get('final_stream')
+        countdown_at = schedule.get('stream_end_at', schedule['deadline']) if final else starts_at
+        countdown = duration_text(math.ceil((countdown_at - now) / 60) * 60)
+        if final:
+            zone = BroadcastSchedule.ZONE
+            same_day = datetime.fromtimestamp(starts_at, zone).date() == datetime.fromtimestamp(now, zone).date()
+            day = 'later today' if same_day else 'tomorrow'
+            message = f'Stream ending in {countdown}.  Back {day} with {title}'
+        else:
+            message = f"{title} walkin' is up next! Starting in {countdown}."
+        if self.schedule_record is not None:
+            record = self.schedule_record.with_name(self.schedule_record.name + '-chat-midpoint')
+            try:
+                previous = read_state(record)
+            except FileNotFoundError:
+                previous = {}
+            if previous.get('slot_id') == slot:
+                self.announced_midpoint = slot
+                return []
+            write_state(record, {'slot_id': slot})
+        self.announced_midpoint = slot
+        return [message]
+
     def _schedule_warning(self):
         schedule = self._schedule()
         if schedule.get('phase'):
@@ -440,22 +480,24 @@ class ChatBot:
                                        final_stream=schedule.get('final_stream', False))]
             if schedule['phase'] != 'live':
                 return []
-            remaining = schedule['deadline'] - time.time()
+            now = time.time()
+            remaining = schedule['deadline'] - now
             identity = schedule.get('slot_id')
             if schedule.get('ending') and self.announced_ending != identity:
                 self.announced_ending = identity
                 from chat.twitch import offline_title
                 return [offline_title(schedule.get('transition', schedule))]
+            messages = self._midpoint_announcement(schedule, now)
             if (self.warned_slot != identity
                     and STREAM_WARNING_SECONDS - 60 < remaining <= STREAM_WARNING_SECONDS):
                 self.warned_slot = identity
                 if not schedule.get('final_stream'):
                     title = get_game(schedule['next_game']).title
-                    return [f'Switching to {title} in 10 minutes!']
+                    return [*messages, f'Switching to {title} in 10 minutes!']
                 from streaming.obs import break_message
-                return ['The closing countdown starts in 10 minutes!  ' + break_message(
+                return [*messages, 'The closing countdown starts in 10 minutes!  ' + break_message(
                     schedule['next_game'], schedule.get('final_stream', False))]
-            return []
+            return messages
         return []
 
     def _info_reply(self, state=None):

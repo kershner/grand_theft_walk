@@ -221,6 +221,51 @@ class ScheduledBroadcastTests(StateTestCase):
         self.assertTrue(schedule.data['final_stream'])
         self.assertEqual(schedule.data['next_start_at'], self.at('2026-11-26T09:03:00'))
 
+    def test_chat_announces_next_game_once_at_each_slot_midpoint(self):
+        from chat.bot import ChatBot
+        schedule = self.Schedule({'SCHEDULE': {'poster_minutes': 22}}, now=self.now, path=self.path)
+        schedule.start(self.now)
+        control = Mock(snapshot=Mock(return_value={}))
+        bot = ChatBot(control=control, schedule_record=self.path)
+        midpoint = self.now + 3600
+        with patch('chat.bot.time.time', return_value=midpoint - 1):
+            self.assertEqual(bot.poll_announcements(), [])
+        with patch('chat.bot.time.time', return_value=midpoint):
+            self.assertEqual(bot.poll_announcements(), ["Vice City walkin' is up next! Starting in 1h22m."])
+            self.assertEqual(bot.poll_announcements(), [])
+            restarted = ChatBot(control=control, schedule_record=self.path)
+            self.assertEqual(restarted.poll_announcements(), [])
+
+        schedule.advance(schedule.data['deadline'])
+        schedule.data['blocks_completed'] = schedule.BLOCKS_PER_DAY - 1
+        start = schedule.data['next_start_at']
+        schedule.start(start)
+        with patch('chat.bot.time.time', return_value=start + 3600):
+            self.assertEqual(bot.poll_announcements(), ['Stream ending in 1h22m.  Back tomorrow with GTA III'])
+
+    def test_chat_final_slot_says_later_today_after_midnight(self):
+        from chat.bot import ChatBot
+        start = self.at('2026-11-25T23:59:00')
+        schedule = self.schedule(start)
+        schedule.data['blocks_completed'] = schedule.BLOCKS_PER_DAY - 1
+        schedule.start(start)
+        bot = ChatBot(control=Mock(snapshot=Mock(return_value={})), schedule_record=self.path)
+        with patch('chat.bot.time.time', return_value=start + 3600):
+            self.assertEqual(bot.poll_announcements(), ['Stream ending in 1h3m.  Back later today with Vice City'])
+
+    def test_chat_midpoint_preserves_elapsed_gameplay_after_retry(self):
+        from chat.bot import ChatBot
+        schedule = self.schedule()
+        schedule.start(self.now)
+        schedule.retry(self.now + 1800, 'Reconnect')
+        resumed_at = self.now + 1860
+        schedule.start(resumed_at)
+        bot = ChatBot(control=Mock(snapshot=Mock(return_value={})), schedule_record=self.path)
+        with patch('chat.bot.time.time', return_value=resumed_at + 1799):
+            self.assertEqual(bot.poll_announcements(), [])
+        with patch('chat.bot.time.time', return_value=resumed_at + 1800):
+            self.assertEqual(bot.poll_announcements(), ["Vice City walkin' is up next! Starting in 1h3m."])
+
     def test_midnight_and_early_morning_starts_are_deferred_even_when_requested(self):
         for timestamp in ('2026-11-26T00:00:00', '2026-11-26T01:00:00', '2026-11-26T08:59:59'):
             with self.subTest(timestamp=timestamp):

@@ -167,8 +167,11 @@ class BroadcastSchedule:
     def set_next_start(self, gameplay_end):
         next_poster = gameplay_end
         if self.is_final_block:
-            next_poster = max(gameplay_end + self.poster_seconds,
-                              self.next_opening(self.data['broadcast_started_at']))
+            stream_end = gameplay_end + self.poster_seconds
+            self.data['stream_end_at'] = stream_end
+            next_poster = max(stream_end, self.next_opening(self.data['broadcast_started_at']))
+        else:
+            self.data.pop('stream_end_at', None)
         self.data.update(next_start_at=next_poster + self.poster_seconds,
                          final_stream=self.is_final_block)
 
@@ -229,6 +232,8 @@ class BroadcastSchedule:
             return False
         self.data.setdefault('broadcast_started_at', now)
         duration = self.data.get('resume_seconds', self.LIVE_SECONDS)
+        if 'resume_seconds' not in self.data or 'midpoint_remaining' not in self.data:
+            self.data['midpoint_remaining'] = self.LIVE_SECONDS / 2
         self.data.update(phase='live', started_at=now, deadline=now + duration, session_seconds=duration,
                          next_game=self.following_game(self.data['game']))
         self.set_next_start(now + duration)

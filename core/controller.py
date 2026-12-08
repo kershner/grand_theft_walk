@@ -32,6 +32,8 @@ SECONDS_PER_STEP = 1.0
 WALK_SPEED_MULTIPLIER = 0.75
 JUMP_LANDING_GRACE = 3.0
 JUMP_GROUND_SETTLE = .6
+JUMP_STALL_SECONDS = 4.
+JUMP_STALL_DISTANCE = .35
 JUMP_LIMIT_PER_FIVE_MINUTES = 5
 NO_PROGRESS_SECONDS = 120
 PROGRESS_DISTANCE = 8.
@@ -46,6 +48,7 @@ class JumpAction:
     grounded_since: float = None
     recovery: bool = False
     normal_jump: bool = False
+    airborne_origin: tuple = None
 
 
 class Walking:
@@ -196,6 +199,9 @@ class Walking:
                 return None
             self.jump_action = JumpAction('airborne', now, position)
         action = self.jump_action
+        if action.phase == 'stalled' and not airborne:
+            self.finish_jump(state, now)
+            return None
         if action.started is None:
             action.started, action.origin = now, position
         age = now - action.started
@@ -212,7 +218,24 @@ class Walking:
         airborne_by_speed = ('landing' not in state and action.phase in ('takeoff', 'airborne', 'settling')
                              and abs(state.get('vertical_speed', 0)) > .03)
         if airborne or airborne_by_speed:
-            action.phase, action.started = 'airborne', now
+            if action.recovery:
+                if (action.phase not in ('airborne', 'stalled') or action.airborne_origin is None
+                        or state.get('climbing') or state.get('in_water')
+                        or (action.phase == 'stalled' and self.aligning)
+                        or math.dist(position, action.airborne_origin) >= JUMP_STALL_DISTANCE):
+                    action.started, action.airborne_origin = now, position
+                elif age >= JUMP_STALL_SECONDS:
+                    action.phase, action.started, action.airborne_origin = 'stalled', now, position
+                    self.recovery_jump_request = None
+                    self.keys.release()
+                    self.smooth_turn.reset()
+                    self.aligning = self.pilot.progress_only
+                    # Advance the existing recovery cycle while takeoff is unavailable.
+                    return self.pilot.recover(position, facing, now, 'blocked', can_jump=False)
+            if action.phase == 'stalled':
+                # Let the pilot steer while the airborne flag catches up.
+                return None
+            action.phase = 'airborne'
         elif action.phase == 'back':
             if math.dist(position[:2], action.origin[:2]) >= back_distance or age >= back_timeout:
                 action.phase, action.started = 'approach', now
@@ -418,7 +441,8 @@ class Walking:
             backoff = self.back_up_and_turn(state, now)
             if backoff is not None:
                 return backoff
-        self.navigator.observe(position, now)
+        if not state.get('in_air'):
+            self.navigator.observe(position, now)
         self.recoveries = self.pilot.stalls
         error = angle_delta(course, facing)
         resume_angle, stop_angle = self.turn_alignment
