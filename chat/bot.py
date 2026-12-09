@@ -45,7 +45,7 @@ HELP = {
     "mission": "!mission • Show the mission and distance.",
     "camera": "!camera [first|third] • Toggle or choose the view.",
     "help": "!help [command] • List commands or show usage.",
-    "more": "!more • List more commands.",
+    "more": "!more • Alias for !help.",
     "info": "!info • Location, time, weather, mission and stream status.",
     "vote": "!vote [1|2|3] • Choose the next mission. Latest vote counts.",
 }
@@ -348,7 +348,7 @@ class ChatBot:
         if name not in HELP:
             return
         state = self.control.snapshot()
-        if name == "help":
+        if name in {"help", "more"}:
             if args:
                 target = args[0].lstrip("!")
                 target = ALIASES.get(target, target)
@@ -358,17 +358,13 @@ class ChatBot:
                 return HELP.get(
                     target, f"Unknown command: !{target}. Type !help for commands."
                 )
-            commands = ("walk", "stop", "left", "right", "forward", "back", "jump", "drop", "respawn")
             if activity:
                 self._note_command()
-            available = " • ".join(f"!{command}" for command in commands if command_supported(state, command))
-            return f"Commands: {available} • !more"
-        if name == "more":
-            if activity:
-                self._note_command()
-            commands = ("up", "down", "center", "mission", "camera", "radio", "help", "info")
-            available = " • ".join(f"!{command}" for command in commands if command_supported(state, command))
-            return f"More: {available} • Type !help <cmd> for details."
+            available = " • ".join(
+                f"!{command}" for command in HELP
+                if command != "more" and command_supported(state, command)
+            )
+            return f"Commands: {available} • Type !help <cmd> for details."
         require_command(state, name)
         if name == "vote":
             if len(args) == 1 and args[0] in ("1", "2", "3"):
