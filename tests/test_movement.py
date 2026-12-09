@@ -102,6 +102,20 @@ class SlidingTests(unittest.TestCase):
         self.assertEqual(corrections[0], 3.)
         self.assertTrue(all(4 <= b - a <= 4.2 for a, b in zip(corrections, corrections[1:])))
 
+    def test_blocked_movement_triggers_after_two_and_a_half_seconds(self):
+        for forward_only in (False, True):
+            with self.subTest(forward_only=forward_only):
+                monitor = WalkingSpeed(forward_only=forward_only)
+                point = (0., 0., 0.)
+                for step in range(10):
+                    self.assertIsNone(monitor.motion(point, step / 4, 0., commanded=True))
+                self.assertEqual(monitor.motion(point, 2.5, 0., commanded=True), 'blocked')
+                # Progress starts a fresh timer before another recovery attempt.
+                point = (0., 1., 0.)
+                for step in range(11, 21):
+                    self.assertIsNone(monitor.motion(point, step / 4, 0., commanded=True))
+                self.assertEqual(monitor.motion(point, 5.25, 0., commanded=True), 'blocked')
+
     def test_pause_turn_teleport_and_short_slide_do_not_trigger(self):
         for kind in ('pause', 'turn', 'teleport', 'brief'):
             monitor = WalkingSpeed()

@@ -82,6 +82,7 @@ class RecoveryTests(StateTestCase):
 
     def test_dry_escape_waits_turns_adopts_course_then_allows_normal_stall_recovery(self):
         movement = self.movement()
+        jump_requests = set()
         movement.jump_supported = True
         pilot = movement.pilot
         pilot.course, pilot.forward_heading = math.pi / 2, 0.
@@ -118,12 +119,13 @@ class RecoveryTests(StateTestCase):
             phases.add(movement.jump_action.phase if movement.jump_action else pilot.phase)
             backed_up = backed_up or movement.turn_backoff is not None
             if movement.recovery_jump_request:
+                jump_requests.add(movement.recovery_jump_request['id'])
                 movement.jump_feedback(movement.recovery_jump_request['id'], 'failed')
             if pilot.route_changes:
                 break
         self.assertIn('takeoff', phases)
         self.assertTrue(backed_up)
-        self.assertGreaterEqual(len(movement.jump_sites), 2)
+        self.assertGreaterEqual(len(jump_requests), 2)
         self.assertFalse(pilot.loop_respawn)
 
     def test_new_water_probes_cannot_leak_across_relocation_or_pause(self):
@@ -164,6 +166,7 @@ class RecoveryTests(StateTestCase):
 
     def test_stationary_alignment_repeats_jump_short_turn_and_back_up_cycle(self):
         movement = self.movement()
+        jump_requests = set()
         movement.jump_supported = True
         pilot = movement.pilot
         pilot.course = pilot.forward_heading = 1.5
@@ -176,7 +179,7 @@ class RecoveryTests(StateTestCase):
             phases.add(movement.jump_action.phase if movement.jump_action else pilot.phase)
             if pilot.attempts and (not attempts or attempts[-1] != pilot.attempts):
                 attempts.append(pilot.attempts)
-                if pilot.attempts == 1 and len(movement.jump_sites) < 5:
+                if pilot.attempts == 1:
                     self.assertEqual(movement.jump_action.phase, 'back')
                 elif pilot.attempts == 2:
                     self.assertIsNone(movement.jump_action)
@@ -187,6 +190,7 @@ class RecoveryTests(StateTestCase):
                 self.assertIsNone(movement.jump_action)
                 self.assertIn('back', movement.keys.set.call_args.args[0])
             if movement.recovery_jump_request:
+                jump_requests.add(movement.recovery_jump_request['id'])
                 movement.jump_feedback(movement.recovery_jump_request['id'], 'failed')
             if pilot.route_changes:
                 break
@@ -194,8 +198,7 @@ class RecoveryTests(StateTestCase):
         self.assertEqual(attempts[:6], [1, 2, 3, 1, 2, 3])
         self.assertTrue(backed_up)
         self.assertIn('back', phases)
-        self.assertGreaterEqual(len(movement.jump_sites), 2)
-        self.assertLessEqual(len(movement.jump_sites), 5)
+        self.assertGreaterEqual(len(jump_requests), 2)
         self.assertNotEqual(pilot.route_change_reason, 'repeated wall failures')
         self.assertFalse(pilot.loop_respawn)
 
@@ -324,6 +327,7 @@ class RecoveryTests(StateTestCase):
 
     def test_exploration_retries_jumps_after_backing_up(self):
         movement = self.movement()
+        jump_requests = set()
         movement.jump_supported = True
         phases = set()
         failed_jump = False
@@ -333,6 +337,7 @@ class RecoveryTests(StateTestCase):
             self.tick(movement, frame / 10)
             phases.add(movement.jump_action.phase if movement.jump_action else movement.pilot.phase)
             if movement.recovery_jump_request:
+                jump_requests.add(movement.recovery_jump_request['id'])
                 movement.jump_feedback(movement.recovery_jump_request['id'], 'failed')
                 failed_jump = True
             if movement.pilot.route_changes:
@@ -341,8 +346,7 @@ class RecoveryTests(StateTestCase):
         self.assertIn('back', phases)
         self.assertTrue(failed_jump)
         self.assertEqual(movement.pilot.route_changes, 0)
-        self.assertGreaterEqual(len(movement.jump_sites), 2)
-        self.assertLessEqual(len(movement.jump_sites), 5)
+        self.assertGreaterEqual(len(jump_requests), 2)
         self.state['heading'] = self.state['camera_heading'] = 0.
 
     def test_episode_survives_pause_and_failed_takeoff(self):
@@ -449,18 +453,28 @@ class RecoveryTests(StateTestCase):
         self.assertTrue(pilot.hazards)
         self.assertFalse(pilot.hazard_ahead((0., 6., 0.), 0.))
 
-    def test_jump_budget_is_preserved_across_stop_and_resume(self):
-        movement = self.movement()
-        movement.jump_supported = True
-        movement.jump_sites.extend(((0., 0., 0.), float(i)) for i in range(5))
-        movement.stop()
-        movement.pilot.water_ahead = Mock(return_value=False)
-        for frame in range(301):
-            if movement.pilot.course is not None:
-                self.state['heading'] = self.state['camera_heading'] = movement.pilot.course
-            self.tick(movement, 5 + frame / 10)
-        self.assertIsNone(movement.jump_action)
-        self.assertEqual(len(movement.jump_sites), 5)
+    def test_recovery_keeps_cycling_past_five_jumps_at_the_same_spot(self):
+        for progress_only in (False, True):
+            with self.subTest(progress_only=progress_only):
+                self.terrain.progress_only = progress_only
+                movement = self.movement()
+                movement.jump_supported = True
+                requests, attempts = set(), []
+                for frame in range(1801):
+                    pilot = movement.pilot
+                    if pilot.course is not None:
+                        self.state['heading'] = self.state['camera_heading'] = pilot.course
+                    self.tick(movement, frame / 10)
+                    if pilot.attempts and (not attempts or attempts[-1] != pilot.attempts):
+                        attempts.append(pilot.attempts)
+                    request = movement.recovery_jump_request
+                    if request:
+                        requests.add(request['id'])
+                        movement.jump_feedback(request['id'], 'failed')
+                self.assertGreater(len(requests), 5)
+                cycle = [1, 2, 3, 4] if progress_only else [1, 2, 3]
+                self.assertEqual(attempts[:len(cycle) * 2], cycle * 2)
+                self.assertEqual(self.state['position'], dict(x=0., y=0., z=0.))
 
     def test_water_aborts_jump_setup_and_stops_forward_input(self):
         for phase in ('back', 'approach', 'grace'):
@@ -472,7 +486,6 @@ class RecoveryTests(StateTestCase):
             self.assertTrue(movement.pilot.water_turn, phase)
             movement.keys.release.assert_called()
             self.assertFalse(movement.commanded)
-            self.assertFalse(movement.jump_sites, phase)
             self.assertIsNone(movement.recovery_jump_request, phase)
 
     def test_teleport_cancels_jump_and_local_recovery_but_keeps_history(self):

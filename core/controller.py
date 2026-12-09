@@ -5,7 +5,6 @@ import math
 import sqlite3
 import time
 import uuid
-from collections import deque
 from dataclasses import dataclass
 
 from core.controls import (
@@ -34,7 +33,6 @@ JUMP_LANDING_GRACE = 3.0
 JUMP_GROUND_SETTLE = .6
 JUMP_STALL_SECONDS = 4.
 JUMP_STALL_DISTANCE = .35
-JUMP_LIMIT_PER_FIVE_MINUTES = 5
 NO_PROGRESS_SECONDS = 120
 PROGRESS_DISTANCE = 8.
 
@@ -78,7 +76,6 @@ class Walking:
         self.turn_backoff = None
         self.recovery_jump_request = None
         self.jump_seen_id = self.jump_history_feedback = None
-        self.jump_sites = deque(maxlen=32)
         self.recoveries = 0
         self.paused_at = None
         self.wedge_observation = None
@@ -125,7 +122,7 @@ class Walking:
                 or (self.jump_action is not None and self.jump_action.phase == 'back'))
 
     def pause(self, now, *, reset_loop=True):
-        """Pause clocks without resetting the journey or recovery budget."""
+        """Pause clocks without resetting the journey or recovery cycle."""
         self.turn_backoff = None
         self.keys.release()
         self.wedge_observation = None
@@ -272,7 +269,6 @@ class Walking:
             self.keys.release()
             return 'turning away from water'
         if request is not None:
-            self.jump_sites.append((position, now))
             self.recovery_jump_request = request
         self.keys.set(self.walk_modifier | {'back' if reversing else 'forward'})
         if action.normal_jump and action.phase == 'takeoff':
@@ -406,8 +402,6 @@ class Walking:
         backoff = self.back_up_and_turn(state, now)
         if backoff is not None:
             return backoff
-        jumps_here = sum(0 <= now - when < 300 and math.dist(position[:2], origin[:2]) < 12
-                         and abs(position[2] - origin[2]) <= 3 for origin, when in self.jump_sites)
         if progress_only:
             if not self.aligning:
                 self.pilot.course = facing
@@ -417,7 +411,7 @@ class Walking:
             self.pilot.course = self.pilot.forward_heading = facing
         previous_stalls, previous_turns = self.pilot.stalls, self.pilot.turns
         course, moving, status = self.pilot.tick(state, now,
-            can_jump=self.jump_supported and jumps_here < JUMP_LIMIT_PER_FIVE_MINUTES,
+            can_jump=self.jump_supported,
             commanded=self.commanded)
         if self.pilot.request_jump:
             normal_jump = progress_only and self.pilot.attempts == 1

@@ -291,7 +291,7 @@ class WalkingSpeed:
         if ((not self.forward_only or self.detect_sliding)
                 and self.observe(position, now, heading, wall_following=wall_following)):
             return 'sliding' if self.sliding else 'slow'
-        if self.stalled_for >= 3:
+        if self.stalled_for >= 2.5:
             self.origin, self.stalled_for = position, 0.
             return 'blocked'
         return None

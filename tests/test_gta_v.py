@@ -278,7 +278,7 @@ class GTAVTests(StateTestCase):
                     face_course()
                     step()
                     if clear_on == 4:
-                        step(12)
+                        step(10)
                         self.assertEqual(walker.pilot.attempts, 3)
                         keys.return_value.turn.reset_mock()
                         step()
