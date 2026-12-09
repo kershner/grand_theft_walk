@@ -16,7 +16,7 @@ from core.controls import configure_window, key_down
 from core.files import write_state, read_state, state_exists
 from core.manager import component_status, validate_components
 from core.navigation import PedestrianGraph
-from core.runtime import DIRECTIONS, MAX_INPUT_AMOUNT, MODES, WalkerControl, configure_logging, queue_movement
+from core.runtime import DIRECTIONS, MAX_INPUT_AMOUNT, WalkerControl, configure_logging, queue_movement
 from core.winmemory import Memory, elevate, game_pids, process_mutex
 from games import ACTIVE_GAMES, ROOT, get_game
 
@@ -125,8 +125,6 @@ def request_admin(args, game):
         parameters.append("--walk")
     if args.seconds is not None:
         parameters += ["--seconds", str(args.seconds)]
-    if args.mode in MODES:
-        parameters += ["--mode", args.mode]
     if getattr(args, "resume_settings", False):
         parameters.append("--resume-settings")
     logger.info("Accept the Windows administrator prompt to control the running game.")
@@ -171,7 +169,6 @@ def launch(game, startup_type, argv=None):
     parser.add_argument("--game", type=Path, default=profile.install_dir / profile.executable)
     parser.add_argument("--state-dir", type=Path, default=profile.state_dir)
     parser.add_argument("--timeout", type=float, default=600)
-    parser.add_argument("--mode", choices=MODES)
     parser.add_argument("--seconds", type=float, help="End the controller after a development test")
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument('--allow-other-games', action='store_true', help=argparse.SUPPRESS)
@@ -288,12 +285,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game", choices=ACTIVE_GAMES)
     parser.add_argument("command", choices=("status", "run", "walk", "protect", "unlock", "peace",
-                                           "autosave", "camera", "stop", "restart", "mode", "steer"),
+                                           "autosave", "camera", "stop", "restart", "steer"),
                         nargs="?", default="status")
     parser.add_argument("value", nargs="?")
     parser.add_argument("--amount", type=int, choices=range(1, MAX_INPUT_AMOUNT + 1),
                         default=1, metavar=f"1-{MAX_INPUT_AMOUNT}")
-    parser.add_argument("--mode", choices=MODES)
     parser.add_argument("--walk", action="store_true")
     parser.add_argument("--seconds", type=float)
     parser.add_argument("--state-dir", type=Path)
@@ -326,10 +322,6 @@ def update_control(parser, args):
     settings = read_state(path)
     if args.command == "stop":
         settings["quit"] = True
-    elif args.command == "mode":
-        if args.value not in MODES:
-            parser.error("Specify free or explore.")
-        settings["mode"] = args.value
     elif args.command == "camera":
         if args.value not in ("first", "third"):
             parser.error("Specify first or third.")

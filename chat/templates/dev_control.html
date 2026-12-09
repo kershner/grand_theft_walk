@@ -175,11 +175,11 @@
 </section>
 
 <details style="padding: 8px 16px; border-bottom: 1px solid var(--border)">
-  <summary>Explore progress</summary>
+  <summary>Walking progress</summary>
   <div id="explore-status" role="status" style="padding: 8px 0">Waiting for navigation data</div>
   <canvas id="explore-map" width="620" height="210" style="width: 100%; max-height: 210px"
-          aria-label="Local exploration map: covered ground, recent route, destination, and failed connections"></canvas>
-  <small>Blue: covered ground · White: recent route · Green: destination · Red: failed connections</small>
+          aria-label="Local walking map: covered ground, recent route, and player position"></canvas>
+  <small>Blue: covered ground · White: recent route and player position</small>
 </details>
 
 <div id="log">
@@ -249,8 +249,8 @@ async function pollNavigation() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (!response.ok) { label.textContent = data.error || 'Navigation unavailable'; return; }
     const info = data.navigation.exploration;
-    if (!info || !data.position) { label.textContent = 'Waiting for Explore coverage'; return; }
-    label.textContent = `${data.mode} · ${info.visited_cells} areas`;
+    if (!info || !data.position) { label.textContent = 'Waiting for walking coverage'; return; }
+    label.textContent = `${info.visited_cells} areas`;
     const terrain = data.navigation.terrain;
     if (terrain) label.textContent += ` · ${terrain.status}`;
     const p = data.position;

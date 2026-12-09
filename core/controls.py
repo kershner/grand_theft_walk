@@ -20,7 +20,7 @@ from core.winmemory import k32, module_export
 
 logger = logging.getLogger(__name__)
 MOUSE_UNITS_PER_STEP = 10
-EXPLORE_CENTER_INTERVAL = 30
+WALK_CENTER_INTERVAL = 30
 JUMP_SPEED = 2.0  # Default takeoff speed; San Andreas calibrates for its own physics.
 
 
@@ -199,8 +199,8 @@ class ViewControl:
             return False
         return True
 
-    def tick(self, request, state, now, saving=False, *, explore=False):
-        if not explore:
+    def tick(self, request, state, now, saving=False, *, walking=False):
+        if not walking:
             self.next_center_at = None
             if self.automatic_centering:
                 self.cancel()
@@ -208,12 +208,12 @@ class ViewControl:
             self.cancel()
             return
         manual = self.accept_request(request, now)
-        if explore:
+        if walking:
             if manual:
-                self.next_center_at = now + EXPLORE_CENTER_INTERVAL
+                self.next_center_at = now + WALK_CENTER_INTERVAL
             elif (self.next_center_at is None or now >= self.next_center_at) and not (self.pending or self.centering):
                 self.center(now, automatic=True)
-                self.next_center_at = now + EXPLORE_CENTER_INTERVAL
+                self.next_center_at = now + WALK_CENTER_INTERVAL
         if self.centering:
             pitch = state.get("camera_pitch")
             if pitch is None or abs(pitch) <= 0.02 or now >= self.center_deadline:

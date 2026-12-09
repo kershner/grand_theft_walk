@@ -100,29 +100,29 @@ class ViewControlTests(StateTestCase):
             self.assertFalse(self.view.centering)
             self.assertEqual(self.view.pending, 0)
 
-    def test_explore_centers_periodically_and_defers_to_manual_look(self):
+    def test_walking_centers_periodically_and_defers_to_manual_look(self):
         self.view.look_multiplier = sa.LOOK_MULTIPLIER
         self.state['camera_pitch'] = -1.48
         self.keys.look.side_effect = lambda pixels: self.state.update(
             camera_pitch=self.state['camera_pitch'] + pixels * .005
         )
-        self.view.tick(None, self.state, 0, explore=True)
+        self.view.tick(None, self.state, 0, walking=True)
         self.assertTrue(self.view.centering)
         for step in range(1, 960):
-            self.view.tick(None, self.state, step / 120, explore=True)
+            self.view.tick(None, self.state, step / 120, walking=True)
         self.assertLessEqual(abs(self.state['camera_pitch']), .02)
         self.state['camera_pitch'] = .7
-        self.view.tick(None, self.state, 29, explore=True)
+        self.view.tick(None, self.state, 29, walking=True)
         self.assertFalse(self.view.centering)
-        self.view.tick(None, self.state, 30, explore=True)
+        self.view.tick(None, self.state, 30, walking=True)
         self.assertTrue(self.view.centering)
         look = control_request('up')
-        self.view.tick(look, self.state, 31, explore=True)
+        self.view.tick(look, self.state, 31, walking=True)
         self.assertFalse(self.view.centering)
         for step in range(621, 1220):
-            self.view.tick(look, self.state, step / 20, explore=True)
+            self.view.tick(look, self.state, step / 20, walking=True)
         self.assertFalse(self.view.centering)
-        self.view.tick(look, self.state, 61, explore=True)
+        self.view.tick(look, self.state, 61, walking=True)
         self.assertTrue(self.view.centering)
         self.view.tick(look, self.state, 62)
         self.assertFalse(self.view.centering)
@@ -327,7 +327,7 @@ class ControllerRespawnTests(StateTestCase):
         controller = Controller.__new__(Controller)
         controller.session = 'session'
         controller.respawn = Mock()
-        controller.settings = dict(walking=True, mode='explore')
+        controller.settings = dict(walking=True)
         controller.last_loop_respawn = float('-inf')
         controller.movement = SimpleNamespace(pilot=SimpleNamespace(loop_respawn=False),
             jump_action=object(), manual_turn=0, manual_direction=None)
@@ -345,7 +345,7 @@ class ControllerRespawnTests(StateTestCase):
         controller = Controller.__new__(Controller)
         controller.session = 'session'
         controller.respawn = Mock()
-        controller.settings = dict(walking=True, mode='explore')
+        controller.settings = dict(walking=True)
         controller.last_loop_respawn = float('-inf')
         controller.movement = SimpleNamespace(pilot=None, jump_action=None,
                                               manual_turn=0, manual_direction=None)
@@ -381,7 +381,7 @@ class ControllerRespawnTests(StateTestCase):
         controller.session = 'session'
         controller.respawn = Mock()
         controller.respawn_vote = None
-        controller.settings = dict(walking=True, mode='explore')
+        controller.settings = dict(walking=True)
         controller.last_loop_respawn = float('-inf')
         controller.movement = SimpleNamespace(pilot=SimpleNamespace(loop_respawn=True),
             jump_action=None, manual_turn=0, manual_direction=None)
@@ -396,9 +396,7 @@ class ControllerRespawnTests(StateTestCase):
             setattr(controller.movement, field, value)
             self.assertIsNone(controller.automatic_respawn(state, 100), field)
             setattr(controller.movement, field, 0 if field == 'manual_turn' else None)
-        controller.settings['mode'] = 'free'
-        self.assertIsNone(controller.automatic_respawn(state, 100))
-        controller.settings.update(mode='explore', walking=False)
+        controller.settings.update(walking=False)
         self.assertIsNone(controller.automatic_respawn(state, 100))
         controller.settings['walking'] = True
         controller.last_loop_respawn = 0
@@ -409,7 +407,7 @@ class ControllerRespawnTests(StateTestCase):
         controller = Controller.__new__(Controller)
         controller.session = 'session'
         controller.respawn = Mock()
-        controller.settings = dict(walking=True, mode='explore')
+        controller.settings = dict(walking=True)
         controller.last_loop_respawn = float('-inf')
         controller.movement = SimpleNamespace(pilot=SimpleNamespace(loop_respawn=False),
             jump_action=None, manual_turn=0, manual_direction=None)
@@ -493,7 +491,7 @@ class ControllerRespawnTests(StateTestCase):
 
     def check_respawn(self, automatic, stalled=False):
         with tempfile.TemporaryDirectory() as folder:
-            args = SimpleNamespace(state_dir=Path(folder), walk=True, mode='free', resume_settings=True)
+            args = SimpleNamespace(state_dir=Path(folder), walk=True, resume_settings=True)
             write_state(args.state_dir / 'control', dict(walking=True, protection=False,
                         peaceful=False, autosave=True, first_person=False, quit=True))
             memory, backend = Mock(), Mock()
@@ -529,11 +527,13 @@ class ControllerRespawnTests(StateTestCase):
                 autosave.tick.return_value = True
                 self.assertTrue(controller.tick(9))
                 controller.radio.tick.assert_called_once_with(None, state, suspended=False)
+                controller.view.tick.assert_called_with(None, state, 9, saving=True, walking=True)
+                self.assertNotIn('mode', controller.settings)
+                self.assertNotIn('f5', hotkeys.call_args.args[0])
                 controller.update_game.assert_called_with(state, 9, True)
                 controller.update_game.reset_mock()
                 autosave.tick.return_value = False
                 if automatic:
-                    controller.settings['mode'] = 'explore'
                     controller.movement.pilot.loop_respawn = not stalled
                     if stalled:
                         controller.no_progress = (-110, 9, (0, 0, 0), None)
@@ -594,9 +594,9 @@ class ClassicTurningTests(StateTestCase):
         self.state["camera_heading"] -= math.radians(amount * gain)
         self.state["heading"] = self.state["camera_heading"]
 
-    def tick(self, now, enabled=False, mode="free"):
+    def tick(self, now, enabled=False):
         with patch("core.controller.time.monotonic", return_value=now):
-            return self.walking.tick(self.state, enabled, mode)
+            return self.walking.tick(self.state, enabled)
 
     def test_numbered_turns_finish_smoothly_in_both_directions_while_stopped(self):
         for backend in (iii, vc, sa):
@@ -607,7 +607,7 @@ class ClassicTurningTests(StateTestCase):
                         self.walking.stop()
                         self.keys.reset_mock()
                         self.state["camera_heading"] = 0
-                        self.assertTrue(self.walking.steer(direction, "free", self.state, 20))
+                        self.assertTrue(self.walking.steer(direction, self.state, 20))
                         for step in range(720):
                             self.tick(step / 120)
                         multiplier = getattr(backend, "TURN_MULTIPLIER", 1)

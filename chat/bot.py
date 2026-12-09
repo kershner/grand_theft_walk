@@ -13,7 +13,6 @@ from core.radio import RANDOM_INTERVAL_SECONDS
 from core.runtime import (
     DIRECTIONS,
     MAX_INPUT_AMOUNT,
-    MODES,
     MOVEMENT_COMMANDS,
     UnsupportedCommandError,
     WalkerControl,
@@ -34,16 +33,13 @@ HELP = {
     "down": f"!down [1-{MAX_INPUT_AMOUNT}] (!d) • Look down. Default: 1.",
     "center": "!center • Level the view.",
     "forward": f"!forward [1-{MAX_INPUT_AMOUNT}] (!f) • Walk forward for N seconds. Default: 1.",
-    "back": f"!back [1-{MAX_INPUT_AMOUNT}] (!b) • Walk backward for N seconds (free/explore). Default: 1.",
+    "back": f"!back [1-{MAX_INPUT_AMOUNT}] (!b) • Walk backward for N seconds. Default: 1.",
     "drop": "!drop • Release a ledge (San Andreas).",
     "jump": "!jump (!j) • High jump. Must be on foot and grounded.",
     "respawn": "!respawn • 60-second respawn vote. !yes / !no; ties fail.",
     "radio": f"!radio [on|off|next|prev|random] • Random toggles {RANDOM_INTERVAL_SECONDS / 60:g}-min station changes. Next/prev keep the timer; on/off disable random.",
     "yes": "!yes • Vote yes.",
     "no": "!no • Vote no.",
-    "mode": "!mode [free|explore] • Set navigation mode.",
-    "free": "!free • Manual roaming.",
-    "explore": "!explore • Roam automatically around obstacles.",
     "mission": "!mission • Show the mission and distance.",
     "camera": "!camera [first|third] • Toggle or choose the view.",
     "help": "!help [command] • List commands or show usage.",
@@ -346,10 +342,6 @@ class ChatBot:
                                          initial_yes=water or proposal is not None)
 
     def _reply(self, name, args, viewer="", *, activity=False):
-        if name in MODES and not args:
-            return self._reply("mode", [name], viewer, activity=activity)
-        if name in MODES:
-            return HELP[name]
         if name not in HELP:
             return
         state = self.control.snapshot()
@@ -371,7 +363,7 @@ class ChatBot:
         if name == "more":
             if activity:
                 self._note_command()
-            commands = ("up", "down", "center", "free", "explore", "mission", "camera", "radio", "help", "info")
+            commands = ("up", "down", "center", "mission", "camera", "radio", "help", "info")
             available = " • ".join(f"!{command}" for command in commands if command_supported(state, command))
             return f"More: {available} • Type !help <cmd> for details."
         require_command(state, name)
@@ -388,8 +380,6 @@ class ChatBot:
                 and args[0].isdigit()
                 and 1 <= int(args[0]) <= MAX_INPUT_AMOUNT
             )
-        elif name == "mode":
-            valid = len(args) == 1 and args[0] in MODES
         elif name == "camera":
             valid = args in ([], ["first"], ["third"])
         elif name == "radio":
@@ -419,8 +409,6 @@ class ChatBot:
         settings = self.control.request(name, args)
         if name in {"walk", "stop"}:
             return "Autowalk toggled"
-        if name == "mode":
-            return f"Navigation mode: {settings['mode']}."
         if name == "camera":
             perspective = "first" if settings["first_person"] else "third"
             return f"Camera: {perspective} person."
@@ -467,8 +455,6 @@ class ChatBot:
         location = location_text(state)
         if location:
             parts.append(location)
-        settings = state.get("settings", {})
-        parts.append(f"mode: {settings.get('mode', 'unknown')}")
         if state.get("missions", {}).get("active"):
             parts.append(self._mission_reply(state))
         countdown = schedule_countdown(self._schedule())

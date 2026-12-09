@@ -18,7 +18,6 @@ LOG_MAX_BYTES = 1024 * 1024
 LOG_BACKUPS = 2
 DEFAULT_STATE_DIR = get_game().state_dir
 PROTOCOL_VERSION = 1
-MODES = ("free", "explore")
 DIRECTIONS = {"left", "right", "forward", "back", "up", "down"}
 MAX_INPUT_AMOUNT = 20
 VIEW_COMMANDS = {"up", "down", "center"}
@@ -31,7 +30,6 @@ DEFAULTS = {
     "protection": True,
     "unlock_map": True,
     "quit": False,
-    "mode": "explore",
     "peaceful": True,
     "autosave": True,
     "first_person": False,
@@ -102,9 +100,6 @@ def read_controls(path, settings):
     for key, default in DEFAULTS.items():
         if isinstance(default, bool) and isinstance(requested.get(key), bool):
             settings[key] = requested[key]
-    mode = requested.get("mode")
-    if mode in MODES:
-        settings["mode"] = mode
     for key in ("steering", "jump", "view", "respawn", "radio"):
         if isinstance(requested.get(key), dict):
             settings[key] = requested[key]
@@ -185,16 +180,15 @@ class WalkerControl:
                     raise ValueError("Use !radio <on|off|next|prev|random>.")
                 settings["radio"] = dict(control_request(), action=args[0],
                                           session=state.get("session", state.get("pid", "controller")))
-            elif name == "mode":
-                if len(args) != 1 or args[0] not in MODES:
-                    raise ValueError("Use !mode <free|explore>.")
-                settings["mode"] = args[0]
             elif name == "camera":
                 settings["first_person"] = (
                     args[0] == "first"
                     if args
                     else not settings.get("first_person", False)
                 )
+            else:
+                raise ValueError(f"Unknown command: !{name}.")
+            settings.pop("mode", None)  # Discard saved settings from before modes were merged.
             write_state(path, settings)
             return settings
 

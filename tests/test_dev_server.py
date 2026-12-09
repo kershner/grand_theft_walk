@@ -20,7 +20,6 @@ class ChatFixture(StateTestCase):
         self.root = Path(self.folder.name)
         self.settings = {
             "walking": False,
-            "mode": "explore",
             "first_person": False,
             "protection": True,
             "autosave": True,
@@ -52,11 +51,6 @@ class ChatFixture(StateTestCase):
         self.app.extensions["gtw_bot"].close()
         self.folder.cleanup()
 
-    def set_mode(self, mode):
-        settings = self.control()
-        settings["mode"] = mode
-        self.write("control", settings)
-
     def write(self, name, value):
         write_state(self.root / name, value)
 
@@ -72,31 +66,53 @@ class ChatFixture(StateTestCase):
 class ChatProtocolContract:
     """Game identity, capability discovery, and session isolation for each adapter."""
 
+    def test_removed_mode_commands_do_not_change_controls_or_appear_in_help(self):
+        before = self.control()
+        for command in ('mode free', 'mode explore', 'free', 'explore'):
+            self.command(command)
+            self.assertEqual(self.control(), before)
+        self.assertEqual(self.client.get('/chat').json['messages'], [])
+        self.command('more')
+        message = self.client.get('/chat').json['messages'][-1]
+        for command in ('!mode', '!free', '!explore'):
+            self.assertNotIn(command, message)
+
+    def test_legacy_mode_is_ignored_and_removed_on_next_command(self):
+        self.write('control', dict(self.settings, mode='explore'))
+        self.command('walk')
+        self.assertTrue(self.control()['walking'])
+        self.assertNotIn('mode', self.control())
+
+    def test_navigation_panel_keeps_status_without_a_mode(self):
+        self.state['navigation'] = {'terrain': {'status': 'avoiding known wedged terrain'}}
+        self.write('state', self.state)
+        data = self.client.get('/navigation').json
+        self.assertNotIn('mode', data)
+        self.assertEqual(data['navigation']['terrain']['status'], 'avoiding known wedged terrain')
+        with self.client.get('/') as response:
+            page = response.get_data(as_text=True)
+        self.assertIn('Walking progress', page)
+        self.assertNotIn('data.mode', page)
+
     def test_mission_reports_status_without_changing_controls(self):
         self.state['missions'] = {'active': {'name': 'Ocean Beach', 'position': [1, 102, 3]}}
         self.write('state', self.state)
-        for mode in ('free', 'explore'):
-            self.set_mode(mode)
-            before = self.control()
-            self.command('mission')
-            message = self.client.get('/chat').json['messages'][-1]
-            self.assertEqual(message, 'Mission: Travel to Ocean Beach • 328 ft away')
-            self.assertEqual(self.control(), before)
-            self.command('info')
-            self.assertIn(message, self.client.get('/chat').json['messages'][-1])
+        before = self.control()
+        self.command('mission')
+        message = self.client.get('/chat').json['messages'][-1]
+        self.assertEqual(message, 'Mission: Travel to Ocean Beach • 328 ft away')
+        self.assertEqual(self.control(), before)
+        self.command('info')
+        self.assertIn(message, self.client.get('/chat').json['messages'][-1])
         self.state['camera_heading'] = 0.
         self.write('state', self.state)
         self.command('mission')
         self.assertIn('\u2191 328 ft away', self.client.get('/chat').json['messages'][-1])
         self.assertFalse(self.voting.vote.active)
 
-    def test_mission_without_active_destination_and_invalid_mode(self):
+    def test_mission_without_active_destination(self):
         self.command('mission')
         self.assertEqual(self.client.get('/chat').json['messages'][-1], 'Mission: None active.')
-        before = self.control()
-        self.command('mode mission')
-        self.assertIn('[free|explore]', self.client.get('/chat').json['messages'][-1])
-        self.assertEqual(self.control(), before)
 
     def test_all_radio_actions_apply_immediately_without_a_vote(self):
         for action in ('on', 'off', 'next', 'prev', 'random'):
@@ -142,9 +158,9 @@ class ChatProtocolContract:
         self.assertNotEqual(self.control()['radio']['id'], request['id'])
         self.timer.assert_not_called()
 
-    def test_explore_directions_are_silent_and_preserve_autowalk(self):
+    def test_directions_are_silent_and_preserve_autowalk(self):
         for walking in (False, True):
-            settings = dict(self.control(), mode='explore', walking=walking)
+            settings = dict(self.control(), walking=walking)
             self.write('control', settings)
             for alias, direction in (('l', 'left'), ('r', 'right'), ('f', 'forward'), ('b', 'back')):
                 self.command(f'{alias} 20')
@@ -170,7 +186,6 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
 
 
     def test_direction_aliases_preserve_autowalk_and_send_amount(self):
-        self.set_mode("free")
         for walking in (False, True):
             for alias, direction in (
                 ("l", "left"),
@@ -191,30 +206,27 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
         self.assertEqual(self.client.get("/chat").json["messages"], [])
 
 
-    def test_view_commands_work_in_all_modes_without_replacing_steering(self):
-        for mode in ("free", "explore"):
-            for walking in (False, True):
-                settings = dict(
-                    self.settings,
-                    mode=mode,
-                    walking=walking,
-                    steering={"id": "queued-turn", "direction": "left"},
-                )
-                self.write("control", settings)
-                for command, direction, amount in (
-                    ("up", "up", 1),
-                    ("u 20", "up", 20),
-                    ("down 10", "down", 10),
-                    ("d", "down", 1),
-                    ("center", "center", 1),
-                ):
-                    self.command(command)
-                    updated = self.control()
-                    self.assertEqual(updated["steering"], settings["steering"])
-                    self.assertEqual(updated["view"]["direction"], direction)
-                    self.assertEqual(updated["view"]["amount"], amount)
-                    self.assertEqual(updated["walking"], walking)
-                    self.assertEqual(updated["mode"], mode)
+    def test_view_commands_preserve_walking_and_steering(self):
+        for walking in (False, True):
+            settings = dict(
+                self.settings,
+                walking=walking,
+                steering={"id": "queued-turn", "direction": "left"},
+            )
+            self.write("control", settings)
+            for command, direction, amount in (
+                ("up", "up", 1),
+                ("u 20", "up", 20),
+                ("down 10", "down", 10),
+                ("d", "down", 1),
+                ("center", "center", 1),
+            ):
+                self.command(command)
+                updated = self.control()
+                self.assertEqual(updated["steering"], settings["steering"])
+                self.assertEqual(updated["view"]["direction"], direction)
+                self.assertEqual(updated["view"]["amount"], amount)
+                self.assertEqual(updated["walking"], walking)
         self.assertEqual(self.client.get("/chat").json["messages"], [])
         expected = self.control()
         with self.assertLogs("chat.bot", level="WARNING"):

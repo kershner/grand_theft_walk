@@ -1,0 +1,583 @@
+"""Replay autonomous walking, recovery, and learned terrain hazards."""
+
+import math
+from unittest.mock import Mock, patch
+
+from tests.fixtures import StateTestCase
+from core.controller import JumpAction, Walking
+from core.files import NavigationHistory
+from core.navigation import Node, PedestrianGraph, RecoveryEpisode, angle_delta
+from core.terrain import TerrainProbe, WalkingPilot
+
+
+import tests.test_movement as movement_tests
+
+
+class RecoveryTests(StateTestCase):
+    """Deterministic feedback replays for the shared movement policy."""
+
+    setUp = movement_tests.ExplorationTests.setUp
+
+    def movement(self):
+        graph = PedestrianGraph([Node((0, 0), (0., 0., 0.), (((0, 1), False),)),
+                                 Node((0, 1), (0., 20., 0.), (((0, 0), False),))])
+        with patch('core.controller.Keys'):
+            movement = Walking(graph)
+        movement.terrain = self.terrain
+        movement.pilot = WalkingPilot(self.terrain)
+        movement.pilot.water_ahead = Mock(return_value=False)
+        return movement
+
+    def tick(self, movement, now, enabled=True):
+        with patch('core.controller.time.monotonic', return_value=now):
+            return movement.tick(self.state, enabled)
+
+    def test_camera_steers_clear_walking_but_preserves_hazard_detour(self):
+        movement = self.movement()
+        pilot = movement.pilot
+        pilot.course = pilot.forward_heading = 1.5
+        self.state['camera_heading'] = .5
+        self.tick(movement, 0.)
+        self.assertEqual(pilot.course, .5)
+        pilot.hazards.append((0., 5., 0.))
+        self.state['camera_heading'] = 0.
+        self.tick(movement, .1)
+        self.assertEqual(pilot.route_change_reason, 'avoiding known wedged terrain')
+        self.assertFalse(pilot.hazard_ahead((0., 0., 0.), pilot.course))
+        detour = pilot.course
+        self.tick(movement, .2)
+        self.assertEqual(pilot.course, detour)
+
+    def test_jump_into_water_ends_and_blocked_swimmer_turns(self):
+        self.terrain.can_swim = True
+        movement = self.movement()
+        movement.jump_supported = True
+        movement.jump_action = JumpAction('airborne', 0., (0., 0., 2.))
+        self.state.update(standing=False, in_water=True, ped_state=24)
+        for frame in range(121):
+            self.state['position']['z'] = math.sin(frame / 5) * .4
+            self.state['camera_heading'] = movement.pilot.course or 0.
+            self.tick(movement, frame / 10)
+            self.assertIsNone(movement.jump_action)
+            self.assertIsNone(movement.turn_backoff)
+        self.assertGreaterEqual(movement.pilot.stalls, 3)
+        self.assertEqual(movement.pilot.turns, movement.pilot.stalls)
+
+    def test_swimmer_sliding_along_obstacle_turns_toward_travel(self):
+        self.terrain.can_swim = True
+        movement = self.movement()
+        self.state.update(standing=False, in_water=True, ped_state=24)
+        for frame in range(41):
+            self.state['position']['x'] = -frame / 10
+            self.tick(movement, frame / 10)
+            if movement.pilot.sliding_turns:
+                break
+        self.assertEqual(movement.pilot.sliding_turns, 1)
+        self.assertAlmostEqual(movement.pilot.course, math.pi / 2)
+        self.assertIn('sliding', movement.pilot.status)
+        for offset in range(1, 6):
+            self.tick(movement, (frame + offset) / 10)
+        self.assertLess(movement.keys.turn.call_args.args[0], 0)
+
+    def test_dry_escape_waits_turns_adopts_course_then_allows_normal_stall_recovery(self):
+        movement = self.movement()
+        movement.jump_supported = True
+        pilot = movement.pilot
+        pilot.course, pilot.forward_heading = math.pi / 2, 0.
+        pilot.water_turn, pilot.phase = True, 'avoiding_water'
+        pilot.water_escape = [TerrainProbe((0., 0., 0.), math.pi / 2, 0.)]
+        pilot.can_resume_forward = Mock(return_value=True)
+        self.terrain.ground = Mock(return_value=None)
+        self.terrain.corridor = Mock(return_value=True)
+        self.tick(movement, .1)
+        self.assertNotIn('forward', movement.keys.set.call_args.args[0])
+        pilot.water_ahead.assert_not_called()
+        self.assertEqual(pilot.phase, 'avoiding_water')
+        self.terrain.ground.side_effect = lambda x, y, z, now, **kw: (x, y, 0.)
+        self.tick(movement, .2)
+        self.assertNotIn('forward', movement.keys.set.call_args.args[0])
+        pilot.water_ahead.assert_not_called()
+        self.state['heading'] = self.state['camera_heading'] = math.pi / 2
+        self.tick(movement, .3)
+        self.assertIn('forward', movement.keys.set.call_args.args[0])
+        self.assertEqual(pilot.phase, 'walking')
+        self.assertEqual(pilot.forward_heading, math.pi / 2)
+        self.assertIsNone(pilot.water_escape)
+        pilot.can_resume_forward.assert_not_called()
+        # A later real obstacle must still enter the ordinary recovery cycle.
+        for frame in range(4, 39):
+            self.tick(movement, frame / 10)
+        self.assertEqual(pilot.attempts, 1)
+        self.assertEqual(pilot.phase, 'detouring')
+        self.assertEqual(movement.jump_action.phase, 'back')
+        phases = set()
+        backed_up = False
+        for frame in range(39, 601):
+            self.tick(movement, frame / 10)
+            phases.add(movement.jump_action.phase if movement.jump_action else pilot.phase)
+            backed_up = backed_up or movement.turn_backoff is not None
+            if movement.recovery_jump_request:
+                movement.jump_feedback(movement.recovery_jump_request['id'], 'failed')
+            if pilot.route_changes:
+                break
+        self.assertIn('takeoff', phases)
+        self.assertTrue(backed_up)
+        self.assertGreaterEqual(len(movement.jump_sites), 2)
+        self.assertFalse(pilot.loop_respawn)
+
+    def test_new_water_probes_cannot_leak_across_relocation_or_pause(self):
+        for action in ('pause', 'relocate', 'wedge', 'reset'):
+            pilot = WalkingPilot(self.terrain)
+            pilot.course = pilot.forward_heading = 0.
+            pilot.water_escape = [TerrainProbe((0., 0., 0.), 1., 0.)]
+            pilot.water_retreats.append(((0., 0., 0.), 1., 0.))
+            episode = RecoveryEpisode((0., 0., 0.), 0., 0., attempts=2)
+            pilot.episode = episode
+            if action == 'pause':
+                pilot.pause(.1, reset_loop=False)
+                self.assertIs(pilot.episode, episode)
+                self.assertEqual(episode.attempts, 2)
+            elif action == 'relocate':
+                pilot.relocate((100., 0., 0.), 0.)
+                self.assertFalse(pilot.water_retreats)
+            elif action == 'wedge':
+                pilot.remember_wedge((0., 0., 0.), 0., .1)
+            else:
+                pilot.reset()
+                self.assertFalse(pilot.water_retreats)
+            self.assertIsNone(pilot.water_escape, action)
+
+    def test_brief_alignment_and_deliberate_stop_do_not_trigger_recovery(self):
+        movement = self.movement()
+        movement.pilot.phase = 'detouring'
+        movement.pilot.course = movement.pilot.forward_heading = 1.5
+        movement.pilot.episode = RecoveryEpisode((0., 0., 0.), 1.5, 0.)
+        for frame in range(51):
+            self.tick(movement, frame / 10)
+        self.assertEqual(movement.pilot.stalls, 0)
+        self.assertIsNone(movement.jump_action)
+        for frame in range(51, 151):
+            self.tick(movement, frame / 10, False)
+        self.assertEqual(movement.pilot.stalls, 0)
+        self.state['heading'] = self.state['camera_heading'] = 0.
+
+    def test_stationary_alignment_repeats_jump_short_turn_and_back_up_cycle(self):
+        movement = self.movement()
+        movement.jump_supported = True
+        pilot = movement.pilot
+        pilot.course = pilot.forward_heading = 1.5
+        pilot.phase = 'detouring'
+        phases = set()
+        attempts = []
+        backed_up = False
+        for frame in range(601):
+            self.tick(movement, frame / 10)
+            phases.add(movement.jump_action.phase if movement.jump_action else pilot.phase)
+            if pilot.attempts and (not attempts or attempts[-1] != pilot.attempts):
+                attempts.append(pilot.attempts)
+                if pilot.attempts == 1 and len(movement.jump_sites) < 5:
+                    self.assertEqual(movement.jump_action.phase, 'back')
+                elif pilot.attempts == 2:
+                    self.assertIsNone(movement.jump_action)
+                    self.assertIsNone(movement.turn_backoff)
+            if movement.turn_backoff is not None:
+                backed_up = True
+                self.assertEqual(pilot.attempts, 3)
+                self.assertIsNone(movement.jump_action)
+                self.assertIn('back', movement.keys.set.call_args.args[0])
+            if movement.recovery_jump_request:
+                movement.jump_feedback(movement.recovery_jump_request['id'], 'failed')
+            if pilot.route_changes:
+                break
+        self.assertGreater(pilot.stalls, 0)
+        self.assertEqual(attempts[:6], [1, 2, 3, 1, 2, 3])
+        self.assertTrue(backed_up)
+        self.assertIn('back', phases)
+        self.assertGreaterEqual(len(movement.jump_sites), 2)
+        self.assertLessEqual(len(movement.jump_sites), 5)
+        self.assertNotEqual(pilot.route_change_reason, 'repeated wall failures')
+        self.assertFalse(pilot.loop_respawn)
+
+    def test_back_up_turn_stops_at_water_or_displacement_and_cancels_on_pause(self):
+        for kind in ('water', 'distance', 'timeout', 'pause', 'manual'):
+            movement = self.movement()
+            movement.pilot.course = movement.pilot.forward_heading = 1.
+            movement.turn_backoff = (0., (0., 0., 0.))
+            if kind == 'water':
+                movement.pilot.water_ahead.return_value = True
+            elif kind == 'distance':
+                self.state['position']['x'] = 2.
+            elif kind == 'pause':
+                movement.pause(.1)
+            elif kind == 'manual':
+                movement.steer('left', self.state)
+            if kind not in ('pause', 'manual'):
+                self.assertIsNone(movement.back_up_and_turn(self.state, 3. if kind == 'timeout' else .1))
+            self.assertIsNone(movement.turn_backoff, kind)
+            self.state['position']['x'] = 0.
+
+    def test_each_recovery_action_retries_walking_before_escalating(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.course = pilot.forward_heading = 0.
+        pilot.phase = 'detouring'
+        pilot.episode = RecoveryEpisode((0., 0., 0.), 0., 0., attempts=3)
+        pilot.attempts = 3
+        pilot.journey_time = 39.
+        # Even an old episode gets a fresh walking trial. A timer alone must
+        # not force another recovery while ordinary movement is succeeding.
+        for frame in range(131):
+            self.state['position']['y'] = frame / 10
+            pilot.tick(self.state, frame / 10, can_jump=True)
+            self.assertEqual(pilot.stalls, 0)
+            self.assertFalse(pilot.request_jump)
+        self.assertIsNone(pilot.episode)
+        self.assertEqual(pilot.attempts, 0)
+        # A new obstruction starts again with a jump.
+        for frame in range(131, 163):
+            pilot.tick(self.state, frame / 10, can_jump=True)
+            if pilot.stalls:
+                break
+        self.assertEqual(pilot.attempts, 1)
+        self.assertTrue(pilot.request_jump)
+
+    def test_slow_feedback_cannot_skip_jump_and_retry_keeps_turns_short(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.course = pilot.forward_heading = 0.
+        jumps = []
+        facing = 0.
+        for now, event in enumerate(('slow', 'slow', 'blocked', 'blocked', 'blocked', 'blocked', 'blocked')):
+            pilot.recover((0., 0., 0.), facing, now, event, can_jump=True)
+            if pilot.request_jump:
+                jumps.append(now)
+            else:
+                self.assertTrue(20 <= abs(math.degrees(angle_delta(pilot.course, facing))) <= 40)
+            facing = pilot.course
+        self.assertEqual(jumps, [2, 5])
+        self.assertFalse(pilot.loop_respawn)
+
+    def test_wall_alignment_after_jump_does_not_consume_recovery_step(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.course = pilot.forward_heading = 0.
+        pilot.recover((0., 0., 0.), 0., 0., 'blocked', can_jump=True)
+        self.assertTrue(pilot.request_jump)
+        episode = pilot.episode
+        pilot.walking_speed.travel_heading = -.8
+        pilot.journey_time = 4.
+        pilot.recover((0., 1., 0.), -.5, 4., 'sliding', can_jump=True)
+        self.assertIs(pilot.episode, episode)
+        self.assertEqual(pilot.attempts, 1)
+        self.assertEqual(pilot.stalls, 1)
+        self.assertEqual(episode.cycle_at, 0.)
+        self.assertAlmostEqual(pilot.course, -.8)
+        self.assertTrue(pilot.wall_following)
+        self.assertFalse(pilot.request_jump)
+        pilot.journey_time = 8.
+        pilot.recover((0., 1., 0.), -.8, 8., 'blocked', can_jump=True)
+        self.assertEqual(pilot.attempts, 2)
+        self.assertFalse(pilot.request_jump)
+
+    def test_old_episode_does_not_turn_wall_alignment_into_a_failed_route(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.course = pilot.forward_heading = 0.
+        episode = RecoveryEpisode((0., 0., 0.), 0., 0., attempts=1, cycle_at=96.)
+        pilot.episode = episode
+        pilot.journey_time = 100.
+        pilot.walking_speed.travel_heading = -.8
+        pilot.recover((0., 1., 0.), -.5, 100., 'sliding', can_jump=True)
+        self.assertIs(pilot.episode, episode)
+        self.assertEqual(pilot.attempts, 1)
+        self.assertEqual(pilot.route_changes, 0)
+        self.assertAlmostEqual(pilot.course, -.8)
+
+    def test_recovery_cycle_timeout_keeps_episode_and_loop_evidence(self):
+        for elapsed, expected in ((11., 3), (12., 1)):
+            pilot = WalkingPilot(self.terrain)
+            pilot.course = pilot.forward_heading = 0.
+            episode = RecoveryEpisode((0., 0., 0.), 0., 0., attempts=2, cycle_at=0.)
+            pilot.episode = episode
+            pilot.loop_failures.append((0., (0., 0., 0.), 0.))
+            pilot.journey_time = elapsed
+            pilot.recover((0., 0., 0.), 0., elapsed, 'blocked', can_jump=True)
+            self.assertEqual(pilot.attempts, expected)
+            self.assertIs(pilot.episode, episode)
+            self.assertEqual(pilot.journey_time, elapsed)
+            self.assertEqual(len(pilot.loop_failures), 1)
+
+    def test_alignment_progress_and_observation_gaps_reset_stationary_timer(self):
+        for kind in ('movement', 'pause', 'gap', 'teleport'):
+            pilot = WalkingPilot(self.terrain)
+            pilot.course = pilot.forward_heading = 1.5
+            for frame in range(101):
+                now = frame / 10
+                if kind == 'movement':
+                    self.state['position']['x'] = now
+                elif kind == 'pause' and frame % 40 == 0:
+                    pilot.pause(now)
+                elif kind == 'gap':
+                    now += frame // 40 * 2
+                elif kind == 'teleport' and frame % 40 == 0:
+                    self.state['position']['x'] += 30
+                pilot.tick(self.state, now, commanded=False)
+            self.assertEqual(pilot.stalls, 0, kind)
+            self.state['position'] = dict(x=0., y=0., z=0.)
+
+    def test_exploration_retries_jumps_after_backing_up(self):
+        movement = self.movement()
+        movement.jump_supported = True
+        phases = set()
+        failed_jump = False
+        for frame in range(401):
+            if movement.pilot.course is not None:
+                self.state['heading'] = self.state['camera_heading'] = movement.pilot.course
+            self.tick(movement, frame / 10)
+            phases.add(movement.jump_action.phase if movement.jump_action else movement.pilot.phase)
+            if movement.recovery_jump_request:
+                movement.jump_feedback(movement.recovery_jump_request['id'], 'failed')
+                failed_jump = True
+            if movement.pilot.route_changes:
+                break
+        self.assertIn('detouring', phases)
+        self.assertIn('back', phases)
+        self.assertTrue(failed_jump)
+        self.assertEqual(movement.pilot.route_changes, 0)
+        self.assertGreaterEqual(len(movement.jump_sites), 2)
+        self.assertLessEqual(len(movement.jump_sites), 5)
+        self.state['heading'] = self.state['camera_heading'] = 0.
+
+    def test_episode_survives_pause_and_failed_takeoff(self):
+        movement = self.movement()
+        episode = RecoveryEpisode((0., 0., 0.), 0., 0., attempts=2)
+        movement.pilot.episode = episode
+        movement.pilot.course = movement.pilot.forward_heading = 0.
+        movement.pilot.phase = 'detouring'
+        movement.jump_action = JumpAction('takeoff', 0., (0., 0., 0.))
+        self.tick(movement, 0.)
+        self.state['paused'] = True
+        self.tick(movement, .1)
+        self.tick(movement, 100.)
+        self.state['paused'] = False
+        self.tick(movement, 100.1)
+        self.assertIsNotNone(movement.jump_action)
+        self.tick(movement, 102.3)
+        self.assertIsNone(movement.jump_action)
+        self.assertIs(movement.pilot.episode, episode)
+        self.assertEqual(episode.attempts, 2)
+        self.assertLess(movement.pilot.journey_time, 1.)
+
+    def test_landing_waits_for_stable_ground_without_resetting_episode(self):
+        movement = self.movement()
+        episode = RecoveryEpisode((0., 0., 0.), 0., 0., attempts=2)
+        movement.pilot.episode = episode
+        movement.pilot.course = movement.pilot.forward_heading = 0.
+        self.state.update(in_air=True, standing=False, vertical_speed=.2)
+        self.tick(movement, 0.)
+        self.state.update(in_air=False, standing=True, vertical_speed=0.)
+        self.tick(movement, 1.)
+        self.assertEqual(movement.jump_action.phase, 'settling')
+        self.tick(movement, 1.1)
+        self.tick(movement, 1.8)
+        self.assertEqual(movement.jump_action.phase, 'grace')
+        self.tick(movement, 4.9)
+        self.assertIsNone(movement.jump_action)
+        self.assertIs(movement.pilot.episode, episode)
+        self.assertEqual(movement.pilot.stalls, 0)
+        self.assertEqual(episode.attempts, 0)
+
+    def test_recovery_jump_landing_allows_short_turn_on_next_stall(self):
+        movement = self.movement()
+        movement.jump_supported = True
+        pilot = movement.pilot
+        pilot.course = pilot.forward_heading = 0.
+        pilot.recover((0., 0., 0.), 0., 0., 'blocked', can_jump=True)
+        movement.jump_action = JumpAction('grace', 0., (0., 0., 0.), recovery=True)
+        for frame in range(31, 81):
+            self.tick(movement, frame / 10)
+            if pilot.stalls == 2:
+                break
+        self.assertEqual(pilot.attempts, 2)
+        self.assertIsNone(movement.jump_action)
+        self.assertTrue(20 <= abs(math.degrees(pilot.course)) <= 40)
+
+    def test_stationary_unsupported_state_becomes_remembered_terrain(self):
+        movement = self.movement()
+        self.state.update(standing=False, in_air=False, vertical_speed=-.0002)
+        movement.jump_action = JumpAction('settling', 0., (0., 0., 0.))
+        for frame in range(42):
+            self.tick(movement, frame / 10)
+        self.assertIsNone(movement.jump_action)
+        self.assertEqual(list(movement.pilot.hazards), [(0., 0., 0.)])
+        self.assertGreater(abs(angle_delta(movement.pilot.course, 0.)), math.pi / 2)
+        self.assertEqual(movement.pilot.stalls, 1)
+        self.assertEqual(movement.pilot.route_change_reason, 'stationary unsupported player')
+
+    def test_wedge_detection_excludes_falls_motion_pauses_and_manual_input(self):
+        for kind in ('airborne', 'falling', 'moving', 'paused', 'disabled', 'manual', 'water'):
+            with self.subTest(kind=kind):
+                movement = self.movement()
+                self.state.update(standing=False, in_air=kind == 'airborne',
+                                  vertical_speed=-.2 if kind == 'falling' else 0.,
+                                  paused=kind == 'paused', in_water=kind == 'water')
+                for frame in range(81):
+                    self.state['position']['x'] = frame / 10 if kind == 'moving' else 0.
+                    if kind == 'manual':
+                        movement.manual_direction, movement.manual_until = 'forward', 20.
+                    self.tick(movement, frame / 10, kind != 'disabled')
+                self.assertFalse(movement.pilot.hazards)
+        self.state.update(paused=False, in_water=False)
+
+    def test_learned_hazard_survives_restart_and_changes_future_exploration_course(self):
+        history = NavigationHistory('test-navigation')
+        movement = self.movement()
+        movement.pilot.history = history
+        self.state.update(pid=123, identity='player')
+        movement.pilot.observe_state(self.state)
+        movement.pilot.remember_wedge((0., 5., 0.), 0., 0.)
+        history.flush({}, force=True)
+        # A new pilot and game session must still know about this failed spot.
+        pilot = WalkingPilot(self.terrain, history=NavigationHistory('test-navigation'))
+        self.state.update(pid=456, standing=True, in_air=False)
+        course, _, _ = pilot.tick(self.state, 1.)
+        self.assertEqual(list(pilot.hazards), [(0., 5., 0.)])
+        self.assertFalse(pilot.hazard_ahead((0., 0., 0.), course))
+        self.assertGreater(abs(angle_delta(course, 0.)), .2)
+        self.assertEqual(pilot.route_change_reason, 'avoiding known wedged terrain')
+        self.assertFalse(pilot.hazard_ahead((0., 0., 5.), 0.))
+        pilot.reset()
+        self.assertTrue(pilot.hazards)
+        pilot.relocate((100., 0., 0.), 0.)
+        self.assertTrue(pilot.hazards)
+        self.assertFalse(pilot.hazard_ahead((0., 6., 0.), 0.))
+
+    def test_jump_budget_is_preserved_across_stop_and_resume(self):
+        movement = self.movement()
+        movement.jump_supported = True
+        movement.jump_sites.extend(((0., 0., 0.), float(i)) for i in range(5))
+        movement.stop()
+        movement.pilot.water_ahead = Mock(return_value=False)
+        for frame in range(301):
+            if movement.pilot.course is not None:
+                self.state['heading'] = self.state['camera_heading'] = movement.pilot.course
+            self.tick(movement, 5 + frame / 10)
+        self.assertIsNone(movement.jump_action)
+        self.assertEqual(len(movement.jump_sites), 5)
+
+    def test_water_aborts_jump_setup_and_stops_forward_input(self):
+        for phase in ('back', 'approach', 'grace'):
+            movement = self.movement()
+            movement.jump_action = JumpAction(phase, 0., (0., 0., 0.))
+            movement.pilot.water_ahead.return_value = True
+            self.tick(movement, .3)
+            self.assertIsNone(movement.jump_action, phase)
+            self.assertTrue(movement.pilot.water_turn, phase)
+            movement.keys.release.assert_called()
+            self.assertFalse(movement.commanded)
+            self.assertFalse(movement.jump_sites, phase)
+            self.assertIsNone(movement.recovery_jump_request, phase)
+
+    def test_teleport_cancels_jump_and_local_recovery_but_keeps_history(self):
+        movement = self.movement()
+        self.tick(movement, 0.)
+        movement.pilot.episode = RecoveryEpisode((0., 0., 0.), 0., 0., attempts=2)
+        movement.pilot.route_history.append((0., (0., 0., 0.), 0., None))
+        movement.jump_action = JumpAction('back', 0., (0., 0., 0.))
+        self.state['position']['x'] = 100.
+        self.state['heading'] = self.state['camera_heading'] = 1.5
+        self.tick(movement, .1)
+        self.assertIsNone(movement.jump_action)
+        self.assertIsNone(movement.pilot.episode)
+        self.assertAlmostEqual(movement.pilot.course, 1.5)
+        self.assertTrue(movement.pilot.route_history)
+
+    def test_loop_escape_leaves_repeated_path_with_small_turn(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.course, pilot.forward_heading = 0., math.pi
+        pilot.repeated_route = Mock(return_value=True)
+        pilot.route_history.extend((i, (0., float(i), 0.), float(i), (0., 1.)) for i in range(1, 25))
+        pilot.replan_if_looping((0., 0., 0.), 0., 0.)
+        self.assertTrue(20 <= abs(math.degrees(angle_delta(pilot.course, 0.))) <= 40)
+
+    def test_circling_does_not_complete_an_episode_and_useful_motion_does(self):
+        episode = RecoveryEpisode((0., 0., 0.), 0., 0.)
+        for frame in range(101):
+            point = (math.sin(frame / 10) * 2, math.cos(frame / 10) * 2, 0.)
+            self.assertFalse(episode.succeeded(point, frame / 10, True))
+        self.assertFalse(episode.succeeded((0., 9., 0.), 11., True))
+        self.assertTrue(episode.succeeded((0., 12., 0.), 14., True))
+
+    def test_u_shaped_obstacle_is_escaped_using_movement_feedback(self):
+        pilot = WalkingPilot(self.terrain)
+        x = y = facing = 0.
+        for frame in range(1201):
+            state = dict(position=dict(x=x, y=y, z=0.), heading=facing, standing=True, in_air=False)
+            course, moving, _ = pilot.tick(state, frame / 10)
+            facing += max(-.1, min(.1, angle_delta(course, facing)))
+            nx, ny = x - math.sin(facing) * .1, y + math.cos(facing) * .1
+            if moving:
+                # A three-sided enclosure, open toward negative Y.
+                if y >= -3 and ((x <= 3 and nx > 3) or (x >= -3 and nx < -3)):
+                    nx = x
+                if -3 <= nx <= 3 and y <= 6 and ny > 6:
+                    ny = y
+                x, y = nx, ny
+            if y < -5:
+                break
+        self.assertLess(y, -5)
+        self.assertLess(frame / 10, 60)
+        self.assertLessEqual(pilot.route_changes, 2)
+
+
+    def test_ordered_overlap_detects_repeated_route_but_ignores_crossings_and_other_levels(self):
+        for kind in ('repeat', 'crossing', 'opposite', 'bridge'):
+            pilot = WalkingPilot(self.terrain)
+            pilot.course = pilot.forward_heading = 0.
+            for step in range(51):
+                pilot.journey_time = pilot.journey_distance = step * 2.
+                pilot.repeated_route((0., step * 2., 0.))
+            pilot.route_boundary = True
+            matches = []
+            for step in range(51):
+                pilot.journey_time = pilot.journey_distance = 300 + step * 2.
+                point = ((step * 2. - 50, 50., 0.) if kind == 'crossing' else
+                         (0., 100. - step * 2., 0.) if kind == 'opposite' else
+                         (0., step * 2., 10. if kind == 'bridge' else 0.))
+                matches.append(pilot.repeated_route(point))
+            self.assertEqual(any(matches), kind == 'repeat', kind)
+
+    def test_pause_does_not_count_uncommanded_displacement_as_walked_distance(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.course = pilot.forward_heading = 0.
+        pilot.replan_if_looping((0., 0., 0.), 0., 0.)
+        pilot.replan_if_looping((0., 1., 0.), 0., 1.)
+        before = pilot.journey_distance
+        pilot.pause(2.)
+        pilot.replan_if_looping((0., 10., 0.), 0., 100.)
+        self.assertEqual(pilot.journey_distance, before)
+
+
+    def test_shoreline_corner_retires_wet_heading_and_escapes_on_dry_ground(self):
+        pilot = WalkingPilot(self.terrain)
+        pilot.water_ahead = lambda p, h, now, **kw: p[0] - math.sin(h) * 4 >= 6 or p[1] + math.cos(h) * 4 >= 6
+        x = y = 3.
+        facing = 0.
+        for frame in range(601):
+            state = dict(position=dict(x=x, y=y, z=0.), heading=facing, standing=True, in_air=False)
+            course, moving, _ = pilot.tick(state, frame / 10)
+            facing += max(-.1, min(.1, angle_delta(course, facing)))
+            if moving:
+                x -= math.sin(facing) * .1
+                y += math.cos(facing) * .1
+            self.assertLess(x, 6)
+            self.assertLess(y, 6)
+            if y < -5:
+                break
+        self.assertLess(y, -5)
+        self.assertLessEqual(pilot.route_changes, 2)
+
+
+    def test_repeated_stopped_ticks_create_only_one_pause_boundary(self):
+        movement = self.movement()
+        self.tick(movement, 0.)
+        movement.pilot.clear_route_history = Mock()
+        for frame in range(1, 51):
+            self.tick(movement, frame / 10, False)
+        movement.pilot.clear_route_history.assert_called_once_with('walking paused')

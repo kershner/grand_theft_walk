@@ -110,7 +110,6 @@ def create_app(state_dir=None, start_runtime=True, game="san_andreas", schedule_
         except (OSError, ValueError, RuntimeError) as error:
             return jsonify({"error": str(error)}), 503
         return jsonify({"position": state.get("position"),
-                        "mode": state.get("settings", {}).get("mode"),
                         "navigation": state.get("navigation", {})})
 
     if start_runtime:

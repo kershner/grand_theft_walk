@@ -23,7 +23,7 @@ from core.files import NavigationHistory, read_state, write_state
 from core.missions import MissionSystem
 from core.radio import Radio
 from core.navigation import SmoothTurn, WaterMap, angle_delta
-from core.runtime import DEFAULTS, DIRECTIONS, MAX_INPUT_AMOUNT, MODES, control_request, read_controls, request_expired
+from core.runtime import DEFAULTS, DIRECTIONS, MAX_INPUT_AMOUNT, control_request, read_controls, request_expired
 from core.terrain import WalkingPilot, NativeTerrain, TerrainNavigator
 
 
@@ -59,12 +59,11 @@ class Walking:
         self.navigation_error = navigation_error
         self.smooth_turn = SmoothTurn(speed=80 * turn_multiplier, acceleration=120 * turn_multiplier)
         self.turn_multiplier = turn_multiplier
-        self.mode = None
         self.terrain = self.pilot = self.navigation_history = None
         self.manual_turn = 0
         self.manual_direction = None
         self.manual_until = 0.
-        self.explore_manual_origin = None
+        self.manual_origin = None
         self.aligning = self.commanded = False
         self.jump_supported = False
         self.jump_action = None
@@ -77,10 +76,9 @@ class Walking:
         self.wedge_observation = None
         self.wedge_retry_at = 0.
 
-    def steer(self, direction, mode, state, amount=1):
+    def steer(self, direction, state, amount=1):
         if type(amount) is not int or not 1 <= amount <= MAX_INPUT_AMOUNT or not can_control(state):
             return False
-        self.set_mode(mode)
         if direction in ("left", "right"):
             self.manual_turn += (-1 if direction == "left" else 1) * amount * MOUSE_UNITS_PER_STEP * self.turn_multiplier
         elif direction in ("forward", "back"):
@@ -89,7 +87,7 @@ class Walking:
         else:
             return False
         self.wedge_observation = None
-        self.explore_manual_origin = dict(state['position'])
+        self.manual_origin = dict(state['position'])
         self.turn_backoff = None
         self.jump_action = self.recovery_jump_request = None
         if self.pilot:
@@ -107,16 +105,11 @@ class Walking:
         self.navigator.break_connection()
         self.jump_action = self.recovery_jump_request = None
         self.manual_turn = 0
-        self.manual_direction = self.explore_manual_origin = None
+        self.manual_direction = self.manual_origin = None
         self.manual_until = 0.
         self.aligning = self.commanded = False
         self.paused_at = None
         self.smooth_turn.reset()
-
-    def set_mode(self, mode):
-        if mode != self.mode:
-            self.stop()
-            self.mode = mode
 
     def backing_up(self, now):
         return ((self.manual_direction == 'back' and now < self.manual_until)
@@ -297,14 +290,13 @@ class Walking:
         self.keys.set(self.walk_modifier | {'back'})
         return 'obstacle recovery: backing up and turning'
 
-    def tick(self, state, enabled, mode="free"):
-        self.set_mode(mode)
+    def tick(self, state, enabled):
         now = time.monotonic()
         if state.get('ready') and (state.get('health', 0) <= 0 or state.get('player_state', 0) != 0 or state.get('in_vehicle')):
             self.stop()
-        if not can_control(state) or (self.mode == 'explore' and state.get('interior', 0)):
+        if not can_control(state):
             self.pause(now)
-            return 'waiting for active outdoor gameplay' if self.mode == 'explore' else 'waiting for active on-foot gameplay'
+            return 'waiting for active on-foot gameplay'
         if self.manual_direction and now >= self.manual_until:
             self.manual_direction = None
             self.keys.release()
@@ -342,10 +334,10 @@ class Walking:
             self.navigator.break_connection()
             self.commanded = False
             self.smooth_turn.reset()
-        if self.explore_manual_origin is not None:
+        if self.manual_origin is not None:
             self.pilot.relocate(position, facing, 'manual movement completed')
             self.navigator.break_connection()
-            self.explore_manual_origin = None
+            self.manual_origin = None
             self.smooth_turn.reset()
         if not enabled:
             self.pause(now)
@@ -364,7 +356,7 @@ class Walking:
             return backoff
         jumps_here = sum(0 <= now - when < 300 and math.dist(position[:2], origin[:2]) < 12
                          and abs(position[2] - origin[2]) <= 3 for origin, when in self.jump_sites)
-        if self.mode == 'free' and self.pilot.phase == 'walking' and not self.pilot.water_turn:
+        if self.pilot.phase == 'walking' and not self.pilot.water_turn:
             self.pilot.course = self.pilot.forward_heading = facing
         previous_stalls = self.pilot.stalls
         course, moving, status = self.pilot.tick(state, now,
@@ -458,16 +450,14 @@ class Controller:
                 self.jump.keys = self.input.keys(self.jump.keys.bindings)
             if self.view:
                 self.view.keys = self.input.keys()
-        self.hotkeys = Hotkeys(("f5", "f6", "f7", "f8", "f9", "f11", "f12"))
+        self.hotkeys = Hotkeys(("f6", "f7", "f8", "f9", "f11", "f12"))
         self.settings = dict(DEFAULTS, walking=args.walk)
         previous = {}
         read_controls(self.control_path, previous)
-        retained = DEFAULTS.keys() - {"quit"} if getattr(args, "resume_settings", False) else ("mode", "first_person")
+        retained = DEFAULTS.keys() - {"quit"} if getattr(args, "resume_settings", False) else ("first_person",)
         for key in retained:
             if key in previous:
                 self.settings[key] = previous[key]
-        if getattr(args, "mode", None) in MODES:
-            self.settings["mode"] = args.mode
         self.limit_settings()
         write_state(self.control_path, self.settings)
         self.saved_at = self.world_at = self.peace_at = self.camera_at = 0.0
@@ -479,15 +469,14 @@ class Controller:
         self.report_write_blocked = False
         logger.info(
             "Controller ready. Background operation: %s.\n"
-            "%sF5 free/explore | F6 walk/pause | F7 left | F8 right | F9 stop | F12 exit\n"
+            "%sF6 walk/pause | F7 left | F8 right | F9 stop | F12 exit\n"
             "Available features: %s",
             "enabled" if self.input else "disabled",
             "F11 first-person | " if self.capabilities.first_person else "",
             ", ".join(name.replace("_", " ") for name, enabled in self.capabilities.report().items() if enabled) or "basic walking",
         )
         logger.info(
-            "Navigation: %s (%s pedestrian nodes)",
-            self.settings["mode"],
+            "Navigation: camera steering (%s pedestrian nodes)",
             len(graph.nodes) if graph else 0,
         )
 
@@ -524,7 +513,7 @@ class Controller:
             self.movement.stop()
             self.last_steering = request.get("id")
         elif direction in DIRECTIONS and self.movement.steer(
-            direction, self.settings["mode"], state, request.get("amount", 1)
+            direction, state, request.get("amount", 1)
         ):
             self.last_steering = request.get("id")
 
@@ -539,17 +528,12 @@ class Controller:
             elif state.get("ready") and state["foreground"] and not state["paused"]:
                 if key == "f11" and self.capabilities.first_person:
                     self.settings["first_person"] = not self.settings["first_person"]
-                elif key == "f5":
-                    self.settings["mode"] = (
-                        MODES[(MODES.index(self.settings["mode"]) + 1) % len(MODES)]
-                    )
                 elif key == "f6":
                     self.settings["walking"] = not self.settings["walking"]
                     self.movement.stop()
                 elif key in ("f7", "f8"):
                     self.movement.steer(
                         "left" if key == "f7" else "right",
-                        self.settings["mode"],
                         state,
                         25,
                     )
@@ -657,7 +641,7 @@ class Controller:
             terrain=movement.terrain.report() if movement.terrain else {'enabled': False},
             steering=movement.pilot.report() if movement.pilot else None,
         )
-        if movement.pilot and self.settings['mode'] == 'explore':
+        if movement.pilot:
             navigation['terrain'].update(status=movement.pilot.status,
                                          route=navigation['steering']['corridor'])
         self.report["navigation"] = navigation
@@ -685,7 +669,7 @@ class Controller:
     def automatic_respawn(self, state, now):
         pilot = self.movement.pilot
         autonomous = (self.respawn and self.settings['walking']
-                      and self.settings['mode'] == 'explore' and can_control(state)
+                      and can_control(state)
                       and not state.get('interior') and not self.movement.manual_turn
                       and not self.movement.manual_direction)
         # Measure displacement independently of standing, alignment and recovery
@@ -733,8 +717,6 @@ class Controller:
             return False
         state = self.game.snapshot()
         self.startup_ready = self.startup_ready or bool(can_control(state))
-        # Set the mode before consuming manual movement.
-        self.movement.set_mode(self.settings["mode"])
         self.handle_steering(state)
         self.handle_hotkeys(state)
         if self.settings["quit"]:
@@ -776,12 +758,12 @@ class Controller:
                 self.movement.recovery_jump_request = None
         if self.view:
             self.view.tick(self.settings.get("view"), state, now, saving=saving,
-                           explore=self.settings['mode'] == 'explore' and not state.get('interior'))
+                           walking=self.settings['walking'])
         self.missions.tick(state, now, can_control(state), saving)
         if state.get("ready"):
             self.update_game(state, now, saving)
             status = self.movement.tick(
-                state, self.settings["walking"], self.settings["mode"]
+                state, self.settings["walking"]
             )
         else:
             self.movement.stop()
