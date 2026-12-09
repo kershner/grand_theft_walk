@@ -23,10 +23,10 @@ sys.path.insert(0, str(ROOT))
 from build.setup.setup import verify_bundle
 from core.files import sha256, under
 from core.runtime import DEFAULTS
-from games import ACTIVE_GAMES
+from games import CLASSIC_GAMES, GAMES as GAME_PROFILES
 
 
-GAMES = ACTIVE_GAMES
+GAMES = CLASSIC_GAMES
 
 
 def validate_graphics_capacity(game, payload):
@@ -167,9 +167,9 @@ def build(keep_stage=False):
                  "setup/Setup.cmd", "setup/Setup.ps1", "native/build.ps1",
                  "native/save_bridge.c", "native/save_request.c", "native/save_shared.h",
                  "native/background_input.c", "native/background_manifest.py", "native/build-background.ps1",
-                 "native/windowed-mode.lock.json"):
+                 "native/windowed-mode.lock.json", "native/gta_v.c", "native/build-gta-v.ps1"):
         copy_file(ROOT / "build" / name, stage / "build" / name)
-    for game in GAMES:
+    for game in GAME_PROFILES:
         copy_file(ROOT / "games" / game / "profile.json", stage / "games" / game / "profile.json")
         for document in (ROOT / "games" / game / "docs").glob("*.md"):
             copy_file(document, stage / "games" / game / "docs" / document.name)

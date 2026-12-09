@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "gta_v",
+  "title": "GTA V",
+  "executable": "gta5.exe",
+  "install_folder": "Grand Theft Auto V",
+  "steam_app_id": 271590,
+  "verified_executable": "677e4e355cfbdb13273b1d992407e3c261b3a108dc4dd5c8a0c4c1da651802e5",
+  "controller_ready": true
+}

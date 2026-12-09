@@ -28,6 +28,7 @@ CATEGORIES = {
     "san_andreas": "Grand Theft Auto: San Andreas",
     "vice_city": "Grand Theft Auto: Vice City",
     "gta_iii": "Grand Theft Auto III",
+    "gta_v": "Grand Theft Auto V",
 }
 STREAM_TAGS = [
     "Exploration", "Automation", "Chill", "Cozy", "Comfy",

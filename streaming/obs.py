@@ -86,7 +86,7 @@ def poster_scene(game):
 
 
 def break_message(next_game, final_stream=False):
-    title = {'san_andreas': 'San Andreas', 'vice_city': 'Vice City', 'gta_iii': 'GTA III'}[next_game]
+    title = get_game(next_game).title
     return f"Back {'tomorrow' if final_stream else 'in a while'} with {title}!"
 
 
@@ -194,7 +194,7 @@ def configure_status_shadow(client, game, scene, text_id, transform, height, *, 
     client.set_scene_item_enabled(shadow, shadow_text_id, True)
     client.set_scene_item_locked(shadow, shadow_text_id, True)
     filters = client.get_source_filter_list(shadow).filters
-    settings = {'brightness': -1.0, 'opacity': 1.0}
+    settings = {'brightness': -1.0, 'opacity': 0.75}
     if any(row['filterName'] == 'GTW Dark Shadow' for row in filters):
         client.set_source_filter_settings(shadow, 'GTW Dark Shadow', settings, True)
     else:
@@ -203,7 +203,7 @@ def configure_status_shadow(client, game, scene, text_id, transform, height, *, 
     matches = [item for item in items if item['sourceName'] == shadow]
     shadow_id = (matches[0]['sceneItemId'] if matches else
                  client.create_scene_item(scene, shadow, True).scene_item_id)
-    offset = max(3, round(height / 180))
+    offset = max(2, round(height / 270))
     client.set_scene_item_transform(scene, shadow_id, {
         **transform, 'positionX': offset, 'positionY': offset, 'alignment': 5})
     client.set_scene_item_index(scene, shadow_id, len(client.get_scene_item_list(scene).scene_items) - 1)

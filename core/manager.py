@@ -9,7 +9,7 @@ from pathlib import Path
 
 from core.files import write_state, component_mismatches, sha256, under
 from core.winmemory import supervise
-from games import ACTIVE_GAMES, ROOT, get_game
+from games import ACTIVE_GAMES, CLASSIC_GAMES, ROOT, get_game
 
 
 logger = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ def definition(game, root=ROOT):
     if background.is_file():
         files += json.loads(background.read_text(encoding="utf-8"))["files"]
     camera = installer / "first-person.json"
-    if game in ACTIVE_GAMES:
+    if game in CLASSIC_GAMES:
         if not camera.is_file():
             return None
         files += json.loads(camera.read_text(encoding="utf-8"))["files"]
@@ -65,6 +65,10 @@ def definition(game, root=ROOT):
 
 
 def component_status(game, directory, root=ROOT):
+    if get_game(game).steam_app_id:
+        from games.gta_v.install import component_status as steam_components
+
+        return steam_components(directory)
     profile = definition(game, root)
     if not profile or not profile.get("files"):
         return {"setup_matches": False, "launch_ready": False, "component_count": 0, "mismatches": [],
@@ -104,8 +108,10 @@ def session_command(game, baseline=False):
     profile = get_game(game)
     status = installation_status(game)
     if not status["executable_matches"]:
-        raise RuntimeError(f"{profile.title} does not match its pinned classic executable profile.")
+        raise RuntimeError(f"{profile.title} does not match its pinned executable profile.")
     validate_components(status, profile.title)
+    if baseline and profile.steam_app_id:
+        raise RuntimeError(f"Use Steam to test {profile.title} without its controller.")
     if baseline:
         return [status["executable"]], profile.install_dir
     if not status["controller_ready"]:
@@ -203,7 +209,7 @@ def main(argv=None, default_game=None):
     subparsers = parser.add_subparsers(dest="action")
     subparsers.add_parser("status", help="Show all game profiles and readiness")
     inspect = subparsers.add_parser("inspect", help="Inventory a game installation without changing it")
-    inspect.add_argument("game", choices=ACTIVE_GAMES)
+    inspect.add_argument("game", choices=CLASSIC_GAMES)
     inspect.add_argument("--game-dir", type=Path)
     inspect.add_argument("--output", type=Path)
     for action in ("check", "launch", "test"):

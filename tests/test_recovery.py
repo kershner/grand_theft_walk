@@ -8,6 +8,7 @@ from core.controller import JumpAction, Walking
 from core.files import NavigationHistory
 from core.navigation import Node, PedestrianGraph, RecoveryEpisode, angle_delta
 from core.terrain import TerrainProbe, WalkingPilot
+from games.gta_v.game import TURN_ALIGNMENT as GTA_V_TURN_ALIGNMENT
 
 
 import tests.test_movement as movement_tests
@@ -581,3 +582,52 @@ class RecoveryTests(StateTestCase):
         for frame in range(1, 51):
             self.tick(movement, frame / 10, False)
         movement.pilot.clear_route_history.assert_called_once_with('walking paused')
+
+    def test_stationary_airborne_recovery_jump_keeps_obstacle_cycle_moving(self):
+        self.terrain.progress_only = True
+        movement = self.movement()
+        movement.turn_alignment = GTA_V_TURN_ALIGNMENT
+        movement.jump_supported = True
+        pilot = movement.pilot
+        pilot.course = pilot.forward_heading = 0.
+        pilot.recover((0., 0., 0.), 0., 0., 'blocked', can_jump=True)
+        episode = pilot.episode
+        movement.jump_action = JumpAction('takeoff', 0., (0., 0., 0.), recovery=True)
+        self.state.update(in_air=True, standing=False, vertical_speed=-.2)
+
+        for frame in range(40):
+            self.state['position']['z'] = .02 if frame % 2 else 0.
+            self.tick(movement, frame / 10)
+        self.assertEqual(pilot.stalls, 1)
+        movement.keys.release.reset_mock()
+
+        self.tick(movement, 4.)
+        movement.keys.release.assert_called_once()
+        for frame in range(41, 61):
+            self.tick(movement, frame / 10)
+        movement.keys.turn.assert_called()
+        self.assertEqual(pilot.turns, 1)
+        self.assertEqual(pilot.stalls, 2)
+        self.assertIs(pilot.episode, episode)
+        self.assertIsNone(movement.recovery_jump_request)
+
+        self.state['camera_heading'] = pilot.course
+        for frame in range(61, 111):
+            self.tick(movement, frame / 10)
+        self.assertEqual(pilot.turns, 2)
+        self.assertEqual(pilot.stalls, 3)
+
+        self.state.update(in_air=False, standing=True, vertical_speed=0.)
+        self.tick(movement, 11.1)
+        self.assertIsNone(movement.jump_action)
+        self.assertIs(pilot.episode, episode)
+
+    def test_descending_recovery_jump_keeps_waiting_for_landing(self):
+        movement = self.movement()
+        movement.jump_action = JumpAction('takeoff', 0., (0., 0., 20.), recovery=True)
+        self.state.update(in_air=True, standing=False, vertical_speed=-.2)
+        for frame in range(101):
+            self.state['position']['z'] = 20. - frame / 10
+            self.tick(movement, frame / 10)
+        self.assertEqual(movement.jump_action.phase, 'airborne')
+        self.assertEqual(movement.pilot.stalls, 0)

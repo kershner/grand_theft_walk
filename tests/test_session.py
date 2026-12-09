@@ -101,7 +101,7 @@ class ControllerSessionTests(StateTestCase):
         memory, controller = Mock(pid=123), Mock()
         controller.tick.side_effect = RuntimeError("tick failed")
         with (
-            patch.object(session, "backend_for"),
+            patch.object(session, "backend_for", return_value=Mock(prepare_attach=None)),
             patch.object(session, "open_memory", return_value=memory),
             patch.object(session, "process_mutex") as lock,
             patch.object(session, "Controller", return_value=controller),
@@ -160,6 +160,14 @@ class LaunchTests(StateTestCase):
         self.process.wait.assert_called_once_with(timeout=10)
         self.memory.close.assert_called_once_with()
         self.run.assert_not_called()
+
+    def test_steam_launch_can_find_the_game_after_ninety_seconds(self):
+        self.pids.side_effect = [[], [], [123]]
+        with patch.object(session.time, "monotonic", side_effect=[0, 1, 95, 96]), \
+                patch.object(session.time, "sleep"):
+            self.launch("gta_v", ["--allow-other-games", "--timeout", "120"])
+        self.startup_type.start_process.assert_called_once_with()
+        self.startup_type.assert_called_once_with(self.memory, 24)
 
 
 class ModuleExportTests(StateTestCase):

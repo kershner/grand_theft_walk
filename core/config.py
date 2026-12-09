@@ -9,7 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from core.files import StateStore, write_state, read_state
-from games import ACTIVE_GAMES, ROOT
+from games import ACTIVE_GAMES, CLASSIC_GAMES, GAMES, ROOT
 
 
 def load_parameters(path=ROOT / "parameters.json", reimport=False):
@@ -49,11 +49,11 @@ def load_parameters(path=ROOT / "parameters.json", reimport=False):
     return params
 
 
-def select_game(params):
+def select_game(params, available=ACTIVE_GAMES):
     rotation = params.get("ROTATION", {})
-    games = rotation.get("games", list(ACTIVE_GAMES))
-    if not isinstance(games, list) or not games or any(not isinstance(g, str) or g not in ACTIVE_GAMES for g in games):
-        raise ValueError(f"ROTATION.games must list available games: {', '.join(ACTIVE_GAMES)}.")
+    games = rotation.get("games", list(CLASSIC_GAMES))
+    if not isinstance(games, list) or not games or any(not isinstance(g, str) or g not in available for g in games):
+        raise ValueError(f"ROTATION.games must list available games: {', '.join(available)}.")
     if len(set(games)) != len(games):
         raise ValueError("ROTATION.games must not contain duplicates.")
     return games[0]
@@ -82,10 +82,10 @@ class BroadcastSchedule:
 
     def __init__(self, params, mode='prod', game=None, now=None, path=None, *, resume_live=False):
         self.path = Path(path) if path else ROOT / 'runtime' / f'schedule-{mode}'
-        self.games = params.get('ROTATION', {}).get('games', list(ACTIVE_GAMES))
+        self.games = params.get('ROTATION', {}).get('games', list(CLASSIC_GAMES))
         self.poster_seconds = self.poster_duration(params)
         self.open_time, self.cutoff_time = self.daily_times(params)
-        select_game(params)
+        select_game(params, GAMES if mode == 'dev' else ACTIVE_GAMES)
         now = time.time() if now is None else now
         try:
             self.data = read_state(self.path)
@@ -167,8 +167,11 @@ class BroadcastSchedule:
     def set_next_start(self, gameplay_end):
         next_poster = gameplay_end
         if self.is_final_block:
-            next_poster = max(gameplay_end + self.poster_seconds,
-                              self.next_opening(self.data['broadcast_started_at']))
+            stream_end = gameplay_end + self.poster_seconds
+            self.data['stream_end_at'] = stream_end
+            next_poster = max(stream_end, self.next_opening(self.data['broadcast_started_at']))
+        else:
+            self.data.pop('stream_end_at', None)
         self.data.update(next_start_at=next_poster + self.poster_seconds,
                          final_stream=self.is_final_block)
 
@@ -229,6 +232,8 @@ class BroadcastSchedule:
             return False
         self.data.setdefault('broadcast_started_at', now)
         duration = self.data.get('resume_seconds', self.LIVE_SECONDS)
+        if 'resume_seconds' not in self.data or 'midpoint_remaining' not in self.data:
+            self.data['midpoint_remaining'] = self.LIVE_SECONDS / 2
         self.data.update(phase='live', started_at=now, deadline=now + duration, session_seconds=duration,
                          next_game=self.following_game(self.data['game']))
         self.set_next_start(now + duration)

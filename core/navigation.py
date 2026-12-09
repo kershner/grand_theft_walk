@@ -24,6 +24,11 @@ def distance(a, b):
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
+def forward_displacement(start, end, heading):
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    return -dx * math.sin(heading) + dy * math.cos(heading)
+
+
 def closest_point_on_segment(position, start, end):
     """Project onto the horizontal segment and interpolate its height."""
     dx, dy = end[0] - start[0], end[1] - start[1]
@@ -170,7 +175,11 @@ class WalkingSpeed:
 
     MIN_NORMAL_SPEED = .65
 
-    def __init__(self):
+    def __init__(self, *, forward_only=False, detect_sliding=False):
+        self.forward_only = forward_only
+        self.detect_sliding = detect_sliding
+        self.forward_origin = None
+        self.forward_progress = 0.
         self.samples = deque()
         self.normal = deque(maxlen=20)
         self.speed = None
@@ -187,7 +196,8 @@ class WalkingSpeed:
         return self.expected * .55
 
     def pause(self):
-        self.origin = None
+        self.origin = self.forward_origin = None
+        self.forward_progress = 0.
         self.stalled_for = 0.
         self.motion_at = None
         self.samples.clear()
@@ -247,7 +257,7 @@ class WalkingSpeed:
             self.expected = sorted(self.normal)[len(self.normal) // 2]
         # A complete stall retains jump/turn recovery. Sliding aligns the pilot
         # with measured travel, with a full window before another correction.
-        if ((self.sliding or (not steady_pace and .2 <= self.speed < self.threshold
+        if ((self.sliding or (not self.forward_only and not steady_pace and .2 <= self.speed < self.threshold
                              and .2 <= recent_speed < self.threshold))
                 and now - self.last_correction >= 4):
             self.last_correction = now
@@ -261,16 +271,25 @@ class WalkingSpeed:
             self.pause()
             return None
         dt = 0. if self.motion_at is None else now - self.motion_at
-        if dt < 0 or dt > 1:
+        heading_changed = (self.forward_only and self.heading is not None
+                           and abs(angle_delta(heading, self.heading)) > .25)
+        if dt < 0 or dt > 1 or heading_changed:
             self.pause()
             dt = 0.
         self.motion_at = now
-        if self.origin is None or distance(position, self.origin) >= .65:
+        if self.forward_only:
+            if self.forward_origin is None:
+                self.forward_origin, self.heading = position, heading
+            progress = forward_displacement(self.origin, position, self.heading) if self.origin is not None else 0.
+            self.forward_progress = forward_displacement(self.forward_origin, position, self.heading)
+        else:
+            progress = distance(position, self.origin) if self.origin is not None else 0.
+        if self.origin is None or progress >= .65:
             self.origin, self.stalled_for = position, 0.
         else:
             self.stalled_for += dt
-        correction = self.observe(position, now, heading, wall_following=wall_following)
-        if correction:
+        if ((not self.forward_only or self.detect_sliding)
+                and self.observe(position, now, heading, wall_following=wall_following)):
             return 'sliding' if self.sliding else 'slow'
         if self.stalled_for >= 3:
             self.origin, self.stalled_for = position, 0.
@@ -290,9 +309,8 @@ class RecoveryEpisode:
     cycle_at: float = None
 
     def succeeded(self, position, active_time, healthy):
-        dx, dy = position[0] - self.origin[0], position[1] - self.origin[1]
-        useful = -dx * math.sin(self.heading) + dy * math.cos(self.heading) >= 3
-        if not healthy or not useful or math.hypot(dx, dy) < 8:
+        useful = forward_displacement(self.origin, position, self.heading) >= 3
+        if not healthy or not useful or distance(position, self.origin) < 8:
             self.healthy_since = None
         elif self.healthy_since is None:
             self.healthy_since = active_time

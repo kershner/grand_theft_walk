@@ -24,6 +24,7 @@ HEADER = struct.Struct('<7I')
 RAY = struct.Struct('<6fII6fI')
 MAX_RAYS = 64
 MAX_RAY_SPAN = 16.0  # Each native query rejects larger coordinate spans.
+RECOVERY_FORWARD_DISTANCE = 3.
 MIN_RECOVERY_TURN = math.radians(20)
 MAX_RECOVERY_TURN = math.radians(40)
 
@@ -35,8 +36,9 @@ def short_recovery_angle():
 class NativeTerrain:
     """Single-writer mailbox, short-lived dynamic rays, bounded static cache."""
 
-    def __init__(self, memory):
+    def __init__(self, memory, *, module_name='GTW.BackgroundInput.asi', game_id=None, protocol=1):
         self.mem = memory
+        self.protocol = protocol
         self.address = None
         self.reason = 'terrain bridge unavailable; using movement feedback'
         self.pending = OrderedDict()
@@ -47,13 +49,13 @@ class NativeTerrain:
         self.pumped_at = None
         self.checked = 0
         try:
-            manifest = read_json(Path(__file__).parent / 'native/background.json')
-            module = memory.module('GTW.BackgroundInput.asi') if hasattr(memory, 'module') else None
-            rva = manifest.get('terrain_rva')
+            module = memory.module(module_name) if hasattr(memory, 'module') else None
             if not module:
                 return
+            manifest = read_json(Path(__file__).parent / 'native/background.json') if game_id is None else None
             length = HEADER.size + MAX_RAYS * RAY.size
-            if sha256(module['path']) == manifest['sha256']:
+            if manifest is not None and sha256(module['path']) == manifest['sha256']:
+                rva = manifest.get('terrain_rva')
                 if rva is None:
                     return
                 if not 0 <= rva <= module['size'] - length:
@@ -61,9 +63,9 @@ class NativeTerrain:
                 address = module['base'] + rva
             else:
                 address = module_export(memory, module, 'GTWTerrain', length)
-            protocol, game, ready, request, complete, _, _ = memory.unpack(address, '7I')
-            expected = {'san_andreas': 1, 'vice_city': 2, 'gta_iii': 3}[memory.profile.id]
-            if (protocol, game, ready) != (1, expected, 1):
+            version, game, ready, request, complete, _, _ = memory.unpack(address, '7I')
+            expected = game_id if game_id is not None else {'san_andreas': 1, 'vice_city': 2, 'gta_iii': 3}[memory.profile.id]
+            if (version, game, ready) != (protocol, expected, 1):
                 raise ValueError('Terrain hook did not match this game')
             # Never adopt a still-running request from an earlier controller.
             if request != complete:
@@ -124,11 +126,15 @@ class NativeTerrain:
                     raise ValueError('Terrain completion changed while reading')
                 for key, values in zip(self.flight, RAY.iter_unpack(data)):
                     hit, point, normal, wet = values[7], values[8:11], values[11:14], values[14]
-                    if hit not in (0, 1) or wet not in (0, 1) or not all(
+                    valid_hits = (0, 1, 2) if self.protocol >= 2 else (0, 1)
+                    if hit not in valid_hits or wet not in (0, 1) or not all(
                             math.isfinite(v) for v in (*point, *normal)):
                         raise ValueError('Invalid native collision result')
-                    result = (point, normal, bool(wet)) if hit else False
-                    lifetime = (1.5 if hit else .75) if key[-1] & 1 else (30 if hit else 3)
+                    if hit == 2:
+                        result, lifetime = None, .2  # Invalid native handle. Retry shortly.
+                    else:
+                        result = (point, normal, bool(wet)) if hit else False
+                        lifetime = (1.5 if hit else .75) if key[-1] & 1 else (30 if hit else 3)
                     self.cache[key] = (now + lifetime, result)
                     self.pending.pop(key, None)
                     self.checked += 1
@@ -155,20 +161,27 @@ class NativeTerrain:
 class TerrainNavigator:
     """Ground and corridor checks shared by hazard avoidance and detour completion."""
 
-    def __init__(self, sensor, *, can_swim=False, water=None, cautious_water=False):
+    def __init__(self, sensor, *, can_swim=False, water=None, cautious_water=False, detect_sliding=False):
         self.sensor, self.can_swim = sensor, can_swim
         self.water = water
         self.cautious_water = cautious_water
+        self.detect_sliding = detect_sliding
         self.reset()
 
     def reset(self):
         self.dynamic_blocks = {}
 
     @property
+    def progress_only(self):
+        return self.sensor is None
+
+    @property
     def enabled(self):
-        return self.sensor.enabled
+        return self.sensor is not None and self.sensor.enabled
 
     def sample_ray(self, start, end, flags, now, samples=None):
+        if self.sensor is None:
+            return None
         key = ('ray', start, end, flags)
         if samples is not None and not flags & 1 and key in samples:
             return samples[key]
@@ -239,8 +252,9 @@ class TerrainNavigator:
         return None if pending else True
 
     def report(self):
-        return {'enabled': self.enabled, 'status': self.sensor.reason,
-                'checked_rays': self.sensor.checked, 'route': [],
+        return {'enabled': self.enabled,
+                'status': self.sensor.reason if self.sensor is not None else 'using forward progress',
+                'checked_rays': self.sensor.checked if self.sensor is not None else 0, 'route': [],
                 'water_checks': self.water is not None}
 
 
@@ -260,12 +274,14 @@ class TerrainProbe:
 class WalkingPilot:
     """Steering and recovery for free walking and exploration.
 
-    Unknown terrain does not gate ordinary walking. Confirmed water stops it;
-    collision queries also decide when a detour can rejoin its original course.
+    Unknown terrain does not gate ordinary walking. Confirmed water stops it.
+    With no sensor, forward progress alone guides obstacle recovery.
     """
 
     def __init__(self, terrain, *, history=None):
         self.terrain = terrain
+        self.progress_only = getattr(terrain, 'progress_only', False) is True
+        self.backoff_attempt = 4 if self.progress_only else 3
         self.history = history
         self.history_session = None
         self.history_retry_at = 0.
@@ -300,7 +316,8 @@ class WalkingPilot:
         self.water_encounters = deque(maxlen=12)
         self.water_retreats = deque(maxlen=8)
         self.water_escape = None
-        self.walking_speed = WalkingSpeed()
+        self.walking_speed = WalkingSpeed(forward_only=self.progress_only,
+                                          detect_sliding=getattr(self.terrain, 'detect_sliding', False) is True)
         self.alignment_stall = None
         self.slow_turns = 0
         self.sliding_turns = 0
@@ -382,7 +399,7 @@ class WalkingPilot:
                 for row in rows:
                     self.route_history.append(row)
                     self.route_cells[self.route_cell(row[1])].append(row)
-                if not displaced:
+                if not displaced and not self.progress_only:
                     self.course = self.forward_heading = metadata.get('course', metadata.get('forward_heading'))
                 self.history.event('controller_attached', {'resumed_points': len(rows),
                     'algorithm': 'route_overlap_v2', 'history_seconds': 3600,
@@ -439,6 +456,13 @@ class WalkingPilot:
             return False
         direction = ((position[0] - previous[1][0]) / step,
                      (position[1] - previous[1][1]) / step)
+        row = (self.journey_time, position, self.journey_distance, direction)
+        history.append(row)
+        self.route_cells[self.route_cell(position)].append(row)
+        if self.history and self.history_session:
+            self.record_sample(row)
+        if self.progress_only:
+            return False
         cx, cy, cz = self.route_cell(position)
         matches = []
         for x in range(cx - 1, cx + 2):
@@ -469,11 +493,6 @@ class WalkingPilot:
         elif self.repeat_match and self.journey_distance - self.repeat_match[1] > 12:
             self.repeat_match = None
             self.repeated_distance = 0.
-        row = (self.journey_time, position, self.journey_distance, direction)
-        history.append(row)
-        self.route_cells[self.route_cell(position)].append(row)
-        if self.history and self.history_session:
-            self.record_sample(row)
         span = self.journey_distance - self.repeat_started_distance
         return (self.repeated_distance >= 80 and self.repeated_distance >= span * .8
                 and self.journey_time - self.last_route_change_time >= 60
@@ -541,6 +560,8 @@ class WalkingPilot:
         while self.journey and self.journey_time - self.journey[0][0] > 180:
             self.journey.popleft()
         loop = self.repeated_route(position)
+        if self.progress_only:
+            return False
         recent = [row for row in self.journey if self.journey_time - row[0] <= 60]
         confined = (self.journey_time - recent[0][0] >= 60
                     and all(math.dist(position[:2], point[:2]) < 12
@@ -826,8 +847,7 @@ class WalkingPilot:
             return False
         if self.restore_probe is None or not self.restore_probe.valid(position, self.forward_heading, now):
             self.restore_probe = TerrainProbe(position, self.forward_heading, now)
-        probe = self.restore_probe
-        clear = self.corridor_clear(probe, now, 8)
+        clear = self.corridor_clear(self.restore_probe, now, 8)
         if clear is not None:
             self.restore_probe = None
         return clear is True
@@ -896,7 +916,8 @@ class WalkingPilot:
         self.blocked_forward_position = self.restore_probe = self.water_probe = None
         self.water_check_at = 0.
         self.distance_since_recovery = 0.
-        self.walking_speed = WalkingSpeed()
+        self.walking_speed = WalkingSpeed(forward_only=self.progress_only,
+                                          detect_sliding=getattr(self.terrain, 'detect_sliding', False) is True)
         self.alignment_stall = None
         self.last_position = position
         self.terrain.reset()
@@ -908,17 +929,29 @@ class WalkingPilot:
             self.episode.attempts = 0
             self.episode.cycle_at = None
 
+    def complete_recovery(self, position):
+        episode = self.episode
+        if self.history and self.history_session:
+            self.history.event('recovery_completed', dict(position=position, origin=episode.origin,
+                attempts=self.attempts, active_seconds=self.journey_time - episode.started))
+        self.episode = None
+        self.attempts = 0
+
     def recover(self, position, facing, now, event, can_jump):
-        """Repeat back up and jump, short turn, then back up and turn if still blocked."""
+        """Advance one step in the obstacle recovery sequence after a stall."""
         self.request_jump = False
         if self.episode is None:
             self.episode = RecoveryEpisode(position, self.forward_heading, self.journey_time)
         episode = self.episode
         sliding = event == 'sliding'
-        if episode.cycle_at is not None and self.journey_time - episode.cycle_at >= 12:
+        if (not self.progress_only and episode.cycle_at is not None
+                and self.journey_time - episode.cycle_at >= 12):
             self.reset_recovery_cycle()
+        jump_attempts = self.backoff_attempt - 2
         if event == 'blocked':
-            episode.attempts = episode.attempts % 3 + 1
+            episode.attempts = episode.attempts % self.backoff_attempt + 1
+            if self.progress_only and episode.attempts <= jump_attempts and not can_jump:
+                episode.attempts = jump_attempts + 1
             episode.cycle_at = self.journey_time
         self.attempts = episode.attempts
         self.stalls += int(event == 'blocked')
@@ -930,7 +963,7 @@ class WalkingPilot:
         self.phase = 'detouring'
         if sliding or abs(angle_delta(self.course, self.forward_heading)) < .35:
             self.blocked_forward_position = position
-        self.request_jump = event == 'blocked' and can_jump and episode.attempts == 1
+        self.request_jump = event == 'blocked' and can_jump and episode.attempts <= jump_attempts
         if not self.request_jump:
             travel_heading = self.walking_speed.travel_heading if sliding else None
             if travel_heading is not None:
@@ -939,9 +972,13 @@ class WalkingPilot:
             else:
                 if episode.side is None:
                     episode.side = random.choice((-1, 1))
-                elif event == 'blocked' and episode.attempts == 3:
+                elif event == 'blocked' and episode.attempts == self.backoff_attempt:
                     episode.side = -episode.side
-                self.course = facing + episode.side * short_recovery_angle()
+                if self.progress_only and episode.attempts == self.backoff_attempt:
+                    angle = random.uniform(math.pi / 2, 5 * math.pi / 6)
+                else:
+                    angle = short_recovery_angle()
+                self.course = facing + episode.side * angle
         if self.history and self.history_session:
             self.history.event('stall_recovery' if event == 'blocked' else 'wall_sliding' if sliding else 'slow_movement',
                 dict(position=position, action='jump' if self.request_jump else 'turn',
@@ -982,12 +1019,13 @@ class WalkingPilot:
         self.motion_flags = (int(in_water) | int(bool(state.get('standing', True))) << 1
                              | int(bool(state.get('in_air'))) << 2)
         if self.course is None:
-            self.course = self.departure_course(position, facing)
+            self.course = facing if self.progress_only else self.departure_course(position, facing)
             if self.forward_heading is None:
                 self.forward_heading = self.course
-        avoided_hazard = self.avoid_hazards(position, facing)
+        avoided_hazard = not self.progress_only and self.avoid_hazards(position, facing)
         self.request_jump = False
-        self.terrain.sensor.pump(now)
+        if self.terrain.sensor is not None:
+            self.terrain.sensor.pump(now)
         if state.get('in_air') or (not swimming and not state.get('standing', True)):
             self.pause(now, reset_loop=False)
             self.status = ('terrain recovery: escaping unsupported ground'
@@ -1000,13 +1038,14 @@ class WalkingPilot:
         measuring = commanded and aligned and monitoring and not replanned
         # Depth and surface bobbing do not describe progress along the swim heading.
         motion_position = (position[0], position[1], 0.) if swimming else position
-        event = self.walking_speed.motion(motion_position, now, facing, commanded=measuring,
+        progress_heading = self.course if self.progress_only else facing
+        event = self.walking_speed.motion(motion_position, now, progress_heading, commanded=measuring,
             wall_following=self.wall_following)
         # Alignment releases forward input, so the commanded-motion detector
         # cannot see a player wedged against garage geometry. Give ordinary
         # turns six seconds, then use the same recovery cycle as a
         # walking stall. Heading changes alone are not physical progress.
-        if not aligned and monitoring:
+        if not self.progress_only and not aligned and monitoring:
             previous = self.alignment_stall
             if (previous is None or not 0 <= now - previous[1] <= 1
                     or math.dist(motion_position, previous[2]) >= .65):
@@ -1022,13 +1061,13 @@ class WalkingPilot:
         # Straight displacement from the recovery point cannot be inflated by circling.
         if self.episode:
             self.distance_since_recovery = math.dist(position[:2], self.episode.origin[:2])
-            healthy = measuring and event is None and normal_speed
-            if self.episode.succeeded(position, self.journey_time, healthy):
-                if self.history and self.history_session:
-                    self.history.event('recovery_completed', dict(position=position, origin=self.episode.origin,
-                        attempts=self.attempts, active_seconds=self.journey_time - self.episode.started))
-                self.episode = None
-                self.attempts = 0
+            healthy = measuring and event is None
+            if self.progress_only:
+                recovered = healthy and self.walking_speed.forward_progress >= RECOVERY_FORWARD_DISTANCE
+            else:
+                recovered = self.episode.succeeded(position, self.journey_time, healthy and normal_speed)
+            if recovered:
+                self.complete_recovery(position)
         status = None
         if event:
             status = self.recover(position, facing, now, event, can_jump and not in_water)
@@ -1061,15 +1100,14 @@ class WalkingPilot:
             self.phase = 'walking'
             self.wall_following = False
             detouring = False
-        if (not self.water_turn and detouring and (not self.wall_following or normal_speed)
-                and not large_return
-                and self.distance_since_recovery >= 3 and self.can_resume_forward(position, now)):
+        if (not self.progress_only and not self.water_turn and detouring and (not self.wall_following or normal_speed)
+                and not large_return and self.distance_since_recovery >= 3 and self.can_resume_forward(position, now)):
             self.wall_following = False
             self.course = self.forward_heading
             self.phase = 'walking'
             self.turns += 1
         # A completed episode may adopt the successful detour as its new exploration course.
-        if self.phase == 'detouring' and self.episode is None:
+        if self.phase == 'detouring' and self.episode is None and (aligned or not self.progress_only):
             self.phase = 'walking'
             self.wall_following = False
             self.forward_heading = self.course
@@ -1080,7 +1118,8 @@ class WalkingPilot:
                        status or ('avoiding known wedged terrain' if avoided_hazard else
                                   'exploring: abandoned looping heading; following a new course' if replanned
                                   else 'walking: holding clear course'))
-        self.terrain.sensor.pump(now)
+        if self.terrain.sensor is not None:
+            self.terrain.sensor.pump(now)
         return self.course, moving, self.status
 
     def report(self):

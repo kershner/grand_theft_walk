@@ -128,7 +128,7 @@ def game_pids(game="san_andreas"):
 
 
 def module_export(memory, module, symbol, length):
-    """Resolve a data export from the loaded PE32 image, including rebuilt mods."""
+    """Resolve a data export from the loaded Windows image."""
     base, size = module["base"], module["size"]
 
     def read(rva, count):
@@ -139,11 +139,13 @@ def module_export(memory, module, symbol, length):
     if read(0, 2) != b"MZ":
         raise RuntimeError("Invalid native bridge DOS header")
     pe = struct.unpack("<I", read(0x3C, 4))[0]
-    header = read(pe, 128)
-    if (header[:4] != b"PE\0\0" or struct.unpack_from("<H", header, 4)[0] != 0x14C
-            or struct.unpack_from("<H", header, 24)[0] != 0x10B):
-        raise RuntimeError("Native bridge must be a PE32 image")
-    exports, export_size = struct.unpack_from("<II", header, 120)
+    header = read(pe, 26)
+    machine = struct.unpack_from("<H", header, 4)[0]
+    magic = struct.unpack_from("<H", header, 24)[0]
+    directory_offset = {(0x14C, 0x10B): 120, (0x8664, 0x20B): 136}.get((machine, magic))
+    if header[:4] != b"PE\0\0" or directory_offset is None:
+        raise RuntimeError("Unsupported native bridge PE image")
+    exports, export_size = struct.unpack("<II", read(pe + directory_offset, 8))
     if not exports or export_size < 40:
         raise RuntimeError("Native bridge exports are missing")
     directory = read(exports, 40)
@@ -168,6 +170,8 @@ def module_export(memory, module, symbol, length):
 
 
 class Memory:
+    address_limit = 0x80000000
+
     def __init__(self, writable=False, pid=None, game="san_andreas"):
         self.profile = get_game(game)
         self.handle = None
@@ -230,8 +234,8 @@ class Memory:
             self.handle = None
 
     def read(self, address, length):
-        if not 0x10000 <= address < 0x80000000 or not 0 < length <= 16 * 1024 * 1024:
-            raise ValueError(f"Invalid 32-bit memory read: {address:#x}, {length}")
+        if not 0x10000 <= address < self.address_limit or not 0 < length <= 16 * 1024 * 1024:
+            raise ValueError(f"Invalid memory read: {address:#x}, {length}")
         data, transferred = c.create_string_buffer(length), c.c_size_t()
         if (
             not k32.ReadProcessMemory(self.handle, address, data, length, c.byref(transferred))
@@ -243,8 +247,8 @@ class Memory:
     def write(self, address, data):
         if not self.writable:
             raise RuntimeError("This process handle is read-only.")
-        if not 0x10000 <= address < 0x80000000 or not 0 < len(data) <= 4096:
-            raise ValueError("Invalid 32-bit memory write.")
+        if not 0x10000 <= address < self.address_limit or not 0 < len(data) <= 4096:
+            raise ValueError("Invalid memory write.")
         buffer, transferred = c.create_string_buffer(data), c.c_size_t()
         if not k32.WriteProcessMemory(
             self.handle, address, buffer, len(data), c.byref(transferred)

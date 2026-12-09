@@ -515,6 +515,8 @@ CAMERA_MODULE = "FirstPerson.asi"
 CAMERA_MODULE_SHA256 = "b63145e7f5c13e893aa4e38a765d58eba3857831f4fd3a45c6f4ea80601806aa"
 ON_FOOT_NEAR_CLIP_LOAD = 0x8B26
 ON_FOOT_NEAR_CLIP_SETTING = 0x1D37BC
+VEHICLE_NEAR_CLIP_SETTING = 0x1D37C0
+DEFAULT_NEAR_CLIP = 0.1  # Managed FirstPerson.cfg value for both camera modes.
 LEGACY_ON_FOOT_NEAR_CLIP_CONSTANT = 0x2A320
 PED_ZOOM_INDICATOR = 0x7E4688 + 0x164
 CONTROL_METHOD = MENU + 0x5B
@@ -522,21 +524,30 @@ MOUSE_THIRD_PERSON = 0xA10B4C
 ACTIVE = 0x1D2EA6
 
 
-def restore_camera_near_clip(memory, module):
-    """Restore the provider setting when reattaching to a previously patched game."""
+def initialize_camera_near_clip(memory, module):
+    """Repair invalid clip settings and migrate the old on-foot override."""
     base = module["base"]
     address = base + ON_FOOT_NEAR_CLIP_LOAD
     opcode = b"\xf3\x0f\x10\x05"  # movss xmm0, dword ptr [absolute address]
     setting = struct.pack("<I", base + ON_FOOT_NEAR_CLIP_SETTING)
     legacy = struct.pack("<I", base + LEGACY_ON_FOOT_NEAR_CLIP_CONSTANT)
     instruction = memory.read(address, 8)
-    if instruction == opcode + setting:
-        return
-    if (instruction != opcode + legacy
-            or memory.read(base + LEGACY_ON_FOOT_NEAR_CLIP_CONSTANT, 4) != struct.pack("<f", 0.3)):
-        raise RuntimeError("Unexpected Vice City first-person near clip instruction or constant")
-    memory.write_code(address + len(opcode), setting)
-    logger.info("Vice City on-foot first-person near clip restored to the mod setting.")
+    if instruction != opcode + setting:
+        if (instruction != opcode + legacy
+                or memory.read(base + LEGACY_ON_FOOT_NEAR_CLIP_CONSTANT, 4) != struct.pack("<f", 0.3)):
+            raise RuntimeError("Unexpected Vice City first-person near clip instruction or constant")
+
+    # A zero-filled FirstPerson.cfg supplies a zero near plane, which
+    # collapses the depth projection and leaves most of the geometry missing.
+    clips = memory.unpack(base + ON_FOOT_NEAR_CLIP_SETTING, "2f")
+    for offset, clip in zip((ON_FOOT_NEAR_CLIP_SETTING, VEHICLE_NEAR_CLIP_SETTING), clips):
+        if not math.isfinite(clip) or clip <= 0:
+            memory.write(base + offset, struct.pack("<f", DEFAULT_NEAR_CLIP))
+            logger.info("Vice City first-person near clip repaired at mod offset %#x.", offset)
+
+    if instruction == opcode + legacy:
+        memory.write_code(address + len(opcode), setting)
+        logger.info("Vice City on-foot first-person near clip restored to the mod setting.")
 
 
 class FirstPersonCamera:
@@ -553,14 +564,14 @@ class FirstPersonCamera:
             if module is None:
                 raise RuntimeError("First-person mod is not installed or loaded")
             if module != self.bound:
-                if (module["size"] < ON_FOOT_NEAR_CLIP_SETTING + 4
+                if (module["size"] < VEHICLE_NEAR_CLIP_SETTING + 4
                         or sha256(module["path"])
                         != CAMERA_MODULE_SHA256):
                     raise RuntimeError("Unsupported first-person mod version")
                 self.bound = self.original = self.last_written = None
                 if self.mem.byte(module["base"] + ACTIVE) not in (0, 1):
                     raise RuntimeError("Invalid first-person camera flag")
-                restore_camera_near_clip(self.mem, module)
+                initialize_camera_near_clip(self.mem, module)
                 self.bound = module
             if not can_control(Game(self.mem, zones=[]).snapshot()):
                 return False
