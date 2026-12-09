@@ -362,7 +362,8 @@ class ChatBot:
                 self._note_command()
             available = " • ".join(
                 f"!{command}" for command in HELP
-                if command != "more" and command_supported(state, command)
+                if command not in {"more", "vote", "yes", "no", "drop"}
+                and command_supported(state, command)
             )
             return f"Commands: {available} • Type !help <cmd> for details."
         require_command(state, name)
