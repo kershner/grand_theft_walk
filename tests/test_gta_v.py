@@ -206,7 +206,7 @@ class GTAVTests(StateTestCase):
                 self.assertEqual(handler.result, "airborne")
 
     def test_forward_progress_drives_the_recovery_sequence(self):
-        for clear_on in (1, 2, 3, 4):
+        for clear_on in (1, 2, 3):
             with self.subTest(clear_on=clear_on), patch("core.controller.Keys") as keys:
                 walker = Walking(bindings=game.WALK_KEYS, turn_multiplier=game.TURN_MULTIPLIER,
                                  recovery_jump_setup=game.RECOVERY_JUMP_SETUP, turn_alignment=game.TURN_ALIGNMENT)
@@ -271,28 +271,27 @@ class GTAVTests(StateTestCase):
                     walker.jump_feedback(request["id"], "failed")
                     step(14)
                     self.assertEqual(walker.pilot.attempts, 3)
-                    small_turn = abs(angle_delta(walker.pilot.course, state["camera_heading"]))
-                    self.assertTrue(math.radians(20) <= small_turn <= math.radians(40))
-                    step(60)
-                    self.assertEqual(walker.pilot.attempts, 3)
+                    self.assertEqual(keys.return_value.set.call_args.args[0], {"back"})
+                    keys.return_value.turn.assert_not_called()
+                    side = walker.turn_backoff.side
+                    step(distance=-2.1)
+                    keys.return_value.release.assert_called()
+                    step(5)
+                    keys.return_value.turn.assert_called()
+                    self.assertAlmostEqual(angle_delta(walker.pilot.course, state["camera_heading"]),
+                                           side * math.pi / 6)
                     face_course()
                     step()
-                    if clear_on == 4:
-                        step(10)
-                        self.assertEqual(walker.pilot.attempts, 3)
-                        keys.return_value.turn.reset_mock()
-                        step()
-                        self.assertEqual(walker.pilot.attempts, 4)
-                        large_turn = abs(angle_delta(walker.pilot.course, state["camera_heading"]))
-                        self.assertTrue(math.radians(90) <= large_turn <= math.radians(150))
-                        self.assertEqual(keys.return_value.set.call_args.args[0], {"back"})
-                        keys.return_value.turn.assert_not_called()
-                        step(distance=-2.1)
-                        self.assertEqual(keys.return_value.set.call_args.args[0], set())
-                        step(5)
-                        keys.return_value.turn.assert_called()
-                        face_course()
-                        step()
+                    self.assertEqual(keys.return_value.set.call_args.args[0], {"forward"})
+                    step(3, distance=.25)
+                    self.assertEqual(walker.turn_backoff.phase, "forward")
+                    self.assertEqual(walker.pilot.attempts, 3)
+                    step(10)
+                    self.assertEqual(walker.turn_backoff.phase, "turn")
+                    self.assertAlmostEqual(angle_delta(walker.pilot.course, state["camera_heading"]),
+                                           side * math.pi / 6)
+                    face_course()
+                    step()
                 step(16, distance=.25)
                 self.assertEqual(walker.pilot.attempts, 0)
                 self.assertEqual(walker.pilot.phase, "walking")

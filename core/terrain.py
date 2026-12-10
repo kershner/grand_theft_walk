@@ -25,6 +25,7 @@ RAY = struct.Struct('<6fII6fI')
 MAX_RAYS = 64
 MAX_RAY_SPAN = 16.0  # Each native query rejects larger coordinate spans.
 RECOVERY_FORWARD_DISTANCE = 3.
+RECOVERY_STEPS = 3
 MIN_RECOVERY_TURN = math.radians(20)
 MAX_RECOVERY_TURN = math.radians(40)
 
@@ -281,7 +282,6 @@ class WalkingPilot:
     def __init__(self, terrain, *, history=None):
         self.terrain = terrain
         self.progress_only = getattr(terrain, 'progress_only', False) is True
-        self.backoff_attempt = 4 if self.progress_only else 3
         self.history = history
         self.history_session = None
         self.history_retry_at = 0.
@@ -947,11 +947,11 @@ class WalkingPilot:
         if (not self.progress_only and episode.cycle_at is not None
                 and self.journey_time - episode.cycle_at >= 12):
             self.reset_recovery_cycle()
-        jump_attempts = self.backoff_attempt - 2
+        jump_attempts = 2 if self.progress_only else 1
         if event == 'blocked':
-            episode.attempts = episode.attempts % self.backoff_attempt + 1
-            if self.progress_only and episode.attempts <= jump_attempts and not can_jump:
-                episode.attempts = jump_attempts + 1
+            episode.attempts = episode.attempts % RECOVERY_STEPS + 1
+            if self.progress_only and not can_jump:
+                episode.attempts = max(episode.attempts, jump_attempts)
             episode.cycle_at = self.journey_time
         self.attempts = episode.attempts
         self.stalls += int(event == 'blocked')
@@ -972,13 +972,10 @@ class WalkingPilot:
             else:
                 if episode.side is None:
                     episode.side = random.choice((-1, 1))
-                elif event == 'blocked' and episode.attempts == self.backoff_attempt:
+                elif event == 'blocked' and episode.attempts == RECOVERY_STEPS:
+                    # Fall back to turning in place when the controller cannot sweep on foot.
                     episode.side = -episode.side
-                if self.progress_only and episode.attempts == self.backoff_attempt:
-                    angle = random.uniform(math.pi / 2, 5 * math.pi / 6)
-                else:
-                    angle = short_recovery_angle()
-                self.course = facing + episode.side * angle
+                self.course = facing + episode.side * short_recovery_angle()
         if self.history and self.history_session:
             self.history.event('stall_recovery' if event == 'blocked' else 'wall_sliding' if sliding else 'slow_movement',
                 dict(position=position, action='jump' if self.request_jump else 'turn',

@@ -4,7 +4,7 @@ import math
 from unittest.mock import Mock, patch
 
 from tests.fixtures import StateTestCase
-from core.controller import JumpAction, Walking
+from core.controller import JumpAction, RecoverySweep, Walking
 from core.files import NavigationHistory
 from core.navigation import Node, PedestrianGraph, RecoveryEpisode, angle_delta
 from core.terrain import TerrainProbe, WalkingPilot
@@ -185,10 +185,11 @@ class RecoveryTests(StateTestCase):
                     self.assertIsNone(movement.jump_action)
                     self.assertIsNone(movement.turn_backoff)
             if movement.turn_backoff is not None:
-                backed_up = True
                 self.assertEqual(pilot.attempts, 3)
                 self.assertIsNone(movement.jump_action)
-                self.assertIn('back', movement.keys.set.call_args.args[0])
+                if movement.backing_up(frame / 10):
+                    backed_up = True
+                    self.assertIn('back', movement.keys.set.call_args.args[0])
             if movement.recovery_jump_request:
                 jump_requests.add(movement.recovery_jump_request['id'])
                 movement.jump_feedback(movement.recovery_jump_request['id'], 'failed')
@@ -202,11 +203,12 @@ class RecoveryTests(StateTestCase):
         self.assertNotEqual(pilot.route_change_reason, 'repeated wall failures')
         self.assertFalse(pilot.loop_respawn)
 
-    def test_back_up_turn_stops_at_water_or_displacement_and_cancels_on_pause(self):
+    def test_sweep_releases_reverse_before_turning_and_cancels_on_pause(self):
         for kind in ('water', 'distance', 'timeout', 'pause', 'manual'):
             movement = self.movement()
             movement.pilot.course = movement.pilot.forward_heading = 1.
-            movement.turn_backoff = (0., (0., 0., 0.))
+            movement.turn_backoff = RecoverySweep(0., (0., 0., 0.), 1)
+            movement.back_up_and_turn(self.state, 0.)
             if kind == 'water':
                 movement.pilot.water_ahead.return_value = True
             elif kind == 'distance':
@@ -216,8 +218,12 @@ class RecoveryTests(StateTestCase):
             elif kind == 'manual':
                 movement.steer('left', self.state)
             if kind not in ('pause', 'manual'):
-                self.assertIsNone(movement.back_up_and_turn(self.state, 3. if kind == 'timeout' else .1))
-            self.assertIsNone(movement.turn_backoff, kind)
+                movement.back_up_and_turn(self.state, 3. if kind == 'timeout' else .1)
+                self.assertEqual(movement.turn_backoff.phase, 'turn', kind)
+                movement.keys.turn.assert_not_called()
+            else:
+                self.assertIsNone(movement.turn_backoff, kind)
+            movement.keys.release.assert_called_once()
             self.state['position']['x'] = 0.
 
     def test_each_recovery_action_retries_walking_before_escalating(self):
@@ -331,7 +337,7 @@ class RecoveryTests(StateTestCase):
         movement.jump_supported = True
         phases = set()
         failed_jump = False
-        for frame in range(401):
+        for frame in range(601):
             if movement.pilot.course is not None:
                 self.state['heading'] = self.state['camera_heading'] = movement.pilot.course
             self.tick(movement, frame / 10)
@@ -460,19 +466,25 @@ class RecoveryTests(StateTestCase):
                 movement = self.movement()
                 movement.jump_supported = True
                 requests, attempts = set(), []
-                for frame in range(1801):
+                headings = set()
+                for frame in range(3201):
                     pilot = movement.pilot
                     if pilot.course is not None:
                         self.state['heading'] = self.state['camera_heading'] = pilot.course
                     self.tick(movement, frame / 10)
+                    if movement.turn_backoff is not None and movement.turn_backoff.phase == 'forward':
+                        headings.add(movement.turn_backoff.headings)
                     if pilot.attempts and (not attempts or attempts[-1] != pilot.attempts):
                         attempts.append(pilot.attempts)
                     request = movement.recovery_jump_request
                     if request:
                         requests.add(request['id'])
                         movement.jump_feedback(request['id'], 'failed')
+                    if len(requests) > 5:
+                        break
                 self.assertGreater(len(requests), 5)
-                cycle = [1, 2, 3, 4] if progress_only else [1, 2, 3]
+                self.assertEqual(headings, set(range(1, 13)))
+                cycle = [1, 2, 3]
                 self.assertEqual(attempts[:len(cycle) * 2], cycle * 2)
                 self.assertEqual(self.state['position'], dict(x=0., y=0., z=0.))
 
