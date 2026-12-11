@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+from games import get_game
 from streaming import launch as launcher
 from streaming.launch import OBS
 from streaming.obs import poster_message
@@ -190,7 +191,9 @@ class ScheduledBroadcastTests(StateTestCase):
             '2026-11-25T09:03:00', '2026-11-25T11:06:00', '2026-11-25T13:09:00',
             '2026-11-25T15:12:00', '2026-11-25T17:15:00', '2026-11-25T19:18:00',
             '2026-11-25T21:21:00', '2026-11-26T09:03:00')])
-        self.assertEqual([item['game'] for item in plan], schedule.games * 2 + schedule.games[:2])
+        games = [item['game'] for item in plan[:7]]
+        self.assertCountEqual(games[:3], schedule.games)
+        self.assertEqual(games, games[:3] * 2 + games[:1])
         self.assertTrue(schedule.starting(self.now))
         for i, slot in enumerate(plan[:7]):
             self.assertEqual(schedule.data['phase'], 'starting')
@@ -206,8 +209,54 @@ class ScheduledBroadcastTests(StateTestCase):
         schedule.finish(end)
         restored = self.schedule(end + 180)
         self.assertEqual(restored.data['phase'], 'overnight')
-        self.assertEqual(restored.data['game'], 'vice_city')
+        self.assertEqual(restored.data['game'], plan[-1]['game'])
         self.assertEqual(restored.upcoming(end + 180)[0], plan[-1])
+
+    def test_shuffled_lineup_survives_midnight_and_uses_config_changes_next_day(self):
+        start = self.at('2026-11-25T23:59:00')
+        schedule = self.schedule(start)
+        schedule.start(start)
+        saved = schedule.data['lineup']
+        now = self.at('2026-11-26T00:30:00')
+        params = {'ROTATION': {'games': ['gta_v']}}
+        restored = self.Schedule(params, now=now, path=self.path, resume_live=True)
+        self.assertEqual(restored.data['lineup'], saved)
+        self.assertEqual(restored.data['game'], schedule.data['game'])
+        self.assertEqual(restored.data['next_game'], schedule.data['next_game'])
+        for _ in range(7):
+            restored.advance(restored.data['deadline'])
+            if restored.data['phase'] == 'starting':
+                restored.start(restored.data['next_start_at'])
+        self.assertEqual(restored.data['next_game'], 'gta_v')
+        restored.finish(restored.data['deadline'])
+        self.assertEqual(restored.data['lineup']['date'], '2026-11-26')
+        self.assertEqual(restored.data['lineup']['games'], ['gta_v'])
+        self.assertEqual(restored.data['blocks_completed'], 0)
+
+    def test_unplayed_games_get_the_first_slots_of_the_next_lineup(self):
+        with patch.object(self.Schedule, 'BLOCKS_PER_DAY', 2):
+            schedule = self.schedule()
+            plan = schedule.upcoming(self.now, count=4)
+            self.assertCountEqual([slot['game'] for slot in plan[:3]], schedule.games)
+            schedule.start(self.now)
+            schedule.advance(schedule.data['deadline'])
+            schedule.start(schedule.data['next_start_at'])
+            schedule.advance(schedule.data['deadline'])
+            schedule.finish(schedule.data['deadline'])
+            restored = self.schedule(schedule.data['deadline'])
+            self.assertEqual(restored.data['game'], plan[2]['game'])
+            self.assertEqual(restored.data['lineup']['priority'], [plan[2]['game']])
+
+    def test_interrupted_broadcast_rolls_over_when_restarted_at_the_next_opening(self):
+        schedule = self.schedule()
+        schedule.start(self.now)
+        schedule.advance(schedule.data['deadline'])
+        schedule.start(schedule.data['next_start_at'])
+        schedule.interrupt(schedule.data['started_at'] + 60)
+        self.assertEqual(schedule.data['blocks_completed'], 1)
+        restored = self.schedule(self.at('2026-11-26T09:00:00'))
+        self.assertEqual(restored.data['lineup']['date'], '2026-11-26')
+        self.assertEqual(restored.data['blocks_completed'], 0)
 
     def test_2359_broadcast_runs_full_session_across_midnight(self):
         now = self.at('2026-11-25T23:59:00')
@@ -222,8 +271,13 @@ class ScheduledBroadcastTests(StateTestCase):
         self.assertEqual(schedule.data['next_start_at'], self.at('2026-11-26T09:03:00'))
 
     def test_chat_announces_next_game_once_at_each_slot_midpoint(self):
-        from chat.bot import ChatBot
+        from chat.bot import ChatBot, schedule_countdown
         schedule = self.Schedule({'SCHEDULE': {'poster_minutes': 22}}, now=self.now, path=self.path)
+        plan = schedule.upcoming(self.now)
+        _, next_slot, later_slot = plan[:3]
+        next_title = get_game(next_slot['game']).title
+        later_title = get_game(later_slot['game']).title
+        tomorrow_title = get_game(plan[-1]['game']).title
         schedule.start(self.now)
         control = Mock(snapshot=Mock(return_value={}))
         bot = ChatBot(control=control, schedule_record=self.path)
@@ -231,7 +285,9 @@ class ScheduledBroadcastTests(StateTestCase):
         with patch('chat.bot.time.time', return_value=midpoint - 1):
             self.assertEqual(bot.poll_announcements(), [])
         with patch('chat.bot.time.time', return_value=midpoint):
-            self.assertEqual(bot.poll_announcements(), ["Vice City walkin' is up next! Starting in 1h22m."])
+            expected = f'{next_title} in 1h22m • Later: {later_title}'
+            self.assertEqual(schedule_countdown(bot._schedule()), expected)
+            self.assertEqual(bot.poll_announcements(), [expected])
             self.assertEqual(bot.poll_announcements(), [])
             restarted = ChatBot(control=control, schedule_record=self.path)
             self.assertEqual(restarted.poll_announcements(), [])
@@ -241,7 +297,7 @@ class ScheduledBroadcastTests(StateTestCase):
         start = schedule.data['next_start_at']
         schedule.start(start)
         with patch('chat.bot.time.time', return_value=start + 3600):
-            self.assertEqual(bot.poll_announcements(), ['Stream ending in 1h22m.  Back tomorrow with GTA III'])
+            self.assertEqual(bot.poll_announcements(), [f'Stream ending in 1h22m.  Back tomorrow with {tomorrow_title}'])
 
     def test_chat_final_slot_says_later_today_after_midnight(self):
         from chat.bot import ChatBot
@@ -249,13 +305,17 @@ class ScheduledBroadcastTests(StateTestCase):
         schedule = self.schedule(start)
         schedule.data['blocks_completed'] = schedule.BLOCKS_PER_DAY - 1
         schedule.start(start)
+        next_title = get_game(schedule.upcoming(start)[0]['game']).title
         bot = ChatBot(control=Mock(snapshot=Mock(return_value={})), schedule_record=self.path)
         with patch('chat.bot.time.time', return_value=start + 3600):
-            self.assertEqual(bot.poll_announcements(), ['Stream ending in 1h3m.  Back later today with Vice City'])
+            self.assertEqual(bot.poll_announcements(), [f'Stream ending in 1h3m.  Back later today with {next_title}'])
 
     def test_chat_midpoint_preserves_elapsed_gameplay_after_retry(self):
         from chat.bot import ChatBot
         schedule = self.schedule()
+        plan = schedule.upcoming(self.now)
+        next_title = get_game(plan[1]['game']).title
+        later_title = get_game(plan[2]['game']).title
         schedule.start(self.now)
         schedule.retry(self.now + 1800, 'Reconnect')
         resumed_at = self.now + 1860
@@ -264,7 +324,7 @@ class ScheduledBroadcastTests(StateTestCase):
         with patch('chat.bot.time.time', return_value=resumed_at + 1799):
             self.assertEqual(bot.poll_announcements(), [])
         with patch('chat.bot.time.time', return_value=resumed_at + 1800):
-            self.assertEqual(bot.poll_announcements(), ["Vice City walkin' is up next! Starting in 1h3m."])
+            self.assertEqual(bot.poll_announcements(), [f'{next_title} in 1h3m • Later: {later_title}'])
 
     def test_midnight_and_early_morning_starts_are_deferred_even_when_requested(self):
         for timestamp in ('2026-11-26T00:00:00', '2026-11-26T01:00:00', '2026-11-26T08:59:59'):
@@ -334,7 +394,8 @@ class ScheduledBroadcastTests(StateTestCase):
         schedule.starting(self.now)
         now = self.now + 60
         original = dict(schedule.data)
-        schedule.request_start(now, 'vice_city', skip_countdown=True)
+        other_game = next(game for game in schedule.games if game != schedule.data['game'])
+        schedule.request_start(now, other_game, skip_countdown=True)
         self.assertEqual(schedule.data, original)
         schedule.request_start(now, skip_countdown=True)
         self.assertEqual(schedule.data['next_start_at'], now)
@@ -362,7 +423,7 @@ class ScheduledBroadcastTests(StateTestCase):
         schedule = self.schedule(now)
         self.assertEqual(schedule.data['phase'], 'overnight')
         self.assertEqual(schedule.data['next_start_at'], self.at('2026-11-26T09:03:00'))
-        self.assertEqual(schedule.data['game'], 'vice_city')
+        self.assertIn(schedule.data['game'], schedule.games)
 
     def test_resuming_final_stream_preserves_gameplay_and_morning_deferral(self):
         from core.files import read_state, write_state
@@ -391,13 +452,14 @@ class ScheduledBroadcastTests(StateTestCase):
 
     def test_recovery_preserves_remaining_time_without_repeating_countdown(self):
         schedule = self.schedule()
+        title = get_game(schedule.data['game']).title
         schedule.start(self.now)
         schedule.retry(self.now + 1800, 'Controller disconnected')
         self.assertEqual(schedule.data['resume_seconds'], 5400)
         self.assertEqual(schedule.data['retry_at'], self.now + 1805)
         self.assertEqual(poster_message('starting', schedule.data['next_start_at'], self.now + 1801,
                                         game=schedule.data['game']),
-                         "San Andreas walkin' soon...")
+                         f"{title} walkin' soon...")
         schedule.start(self.now + 1810)
         self.assertEqual(schedule.data['session_seconds'], 5400)
         self.assertEqual(schedule.data['deadline'], self.now + 7210)
@@ -406,9 +468,10 @@ class ScheduledBroadcastTests(StateTestCase):
         schedule = self.Schedule({'SCHEDULE': {'poster_minutes': 4}}, now=self.now, path=self.path)
         schedule.data['blocks_completed'] = 6
         schedule.starting(self.now)
+        title = get_game(schedule.data['game']).title
         self.assertEqual(poster_message('starting', schedule.data['next_start_at'], self.now,
                                         game=schedule.data['game']),
-                         "San Andreas walkin' soon: 4m")
+                         f"{title} walkin' soon: 4m")
         schedule.start(self.now + 240)
         schedule.advance(self.now + 7440)
         self.assertEqual(schedule.data['deadline'], self.now + 7680)
@@ -437,6 +500,7 @@ class ScheduledBroadcastTests(StateTestCase):
         from copy import deepcopy
         from chat import twitch
         records, events, clock = {}, [], [self.now]
+        games_in_order = [slot['game'] for slot in self.schedule().upcoming(self.now)]
         opening = self.now + (0 if skip_countdown else 180)
         first_walk = self.now + (35 if skip_countdown else 180)
         block_length = self.Schedule.LIVE_SECONDS + 180
@@ -530,7 +594,6 @@ class ScheduledBroadcastTests(StateTestCase):
         self.assertEqual([at for name, at in events if name == 'stop_stream'], [end])
         self.assertLess(events.index(('poweroff', end)), events.index(('stop_stream', end)))
         posters = obs.show_poster.call_args_list
-        games_in_order = ['san_andreas', 'vice_city', 'gta_iii'] * 2 + ['san_andreas']
         self.assertEqual([at for name, at in events if name == 'walking'], walks)
         fades = [walk - 3 for walk in walks]
         if skip_countdown:
@@ -541,11 +604,11 @@ class ScheduledBroadcastTests(StateTestCase):
         self.assertTrue(all(stage <= fade for stage, fade in zip(stages, fades)))
         self.assertEqual([call.args for call in posters[:-1]],
                          [(game, 'starting', start) for game, start in zip(games_in_order, [opening, *walks[1:]])])
-        self.assertEqual(posters[-1].args, ('san_andreas', 'ending'))
-        self.assertEqual(posters[-1].kwargs, dict(deadline=end, final_stream=True, next_game='vice_city'))
+        self.assertEqual(posters[-1].args, (games_in_order[-2], 'ending'))
+        self.assertEqual(posters[-1].kwargs, dict(deadline=end, final_stream=True, next_game=games_in_order[-1]))
         self.assertLess(events.index(('show_poster', closing)), events.index(('game_close', closing)))
-        self.assertIn(('vice_city', 2), [call.args for call in obs.fade_poster_music.call_args_list])
-        self.assertIn(('vice_city', 0), [call.args for call in obs.fade_poster_music.call_args_list])
+        self.assertIn((games_in_order[1], 2), [call.args for call in obs.fade_poster_music.call_args_list])
+        self.assertIn((games_in_order[1], 0), [call.args for call in obs.fade_poster_music.call_args_list])
 
 
 class PosterTitleTests(StateTestCase):

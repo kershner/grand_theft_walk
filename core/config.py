@@ -2,9 +2,10 @@
 
 import json
 import math
+import random
 import time
 import uuid
-from datetime import datetime, time as clock_time, timedelta
+from datetime import date, datetime, time as clock_time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -89,16 +90,13 @@ class BroadcastSchedule:
         now = time.time() if now is None else now
         try:
             self.data = read_state(self.path)
-            if (self.data.get('game') not in self.games
+            if (self.data.get('game') not in GAMES
                     or self.data.get('phase') not in ('live', 'break', 'overnight', 'preparing', 'starting', 'ending')
                     or type(self.data.get('deadline')) not in (int, float)
                     or not math.isfinite(self.data['deadline'])):
                 raise ValueError('Invalid broadcast schedule')
         except FileNotFoundError:
-            self.data = {'game': game or self.games[0], 'phase': 'break',
-                         'deadline': now, 'slot_id': uuid.uuid4().hex}
-        if game is not None and game != self.data['game']:
-            self.data.update(game=game, slot_id=uuid.uuid4().hex)
+            self.data = {'phase': 'break', 'deadline': now, 'slot_id': uuid.uuid4().hex}
         if 'blocks_completed' not in self.data:
             # Old records scheduled a separate stream for each game.
             self.data['blocks_completed'] = 0
@@ -106,6 +104,17 @@ class BroadcastSchedule:
                 self.data['blocks_completed'] = self.BLOCKS_PER_DAY - 1
             if self.data['phase'] in ('break', 'overnight'):
                 self.data['deadline'] = now
+        if ('lineup' not in self.data and 'game' in self.data and
+                ('broadcast_started_at' in self.data or self.data['phase'] in ('live', 'preparing', 'starting', 'ending'))):
+            # Keep the order for a broadcast already saved by the previous scheduler.
+            anchor = self.data.get('broadcast_started_at', self.data.get('started_at', now))
+            order = list(self.games)
+            current = self.data['game']
+            if current not in order:
+                order.append(current)
+            offset = (order.index(current) - self.data['blocks_completed']) % len(order)
+            day = self.window(anchor)[0].date()
+            self.data['lineup'] = {'date': day.isoformat(), 'games': order[offset:] + order[:offset], 'priority': []}
         if resume_live and self.data['phase'] in ('live', 'starting', 'ending'):
             self.data.setdefault('broadcast_started_at', self.data.get('started_at', now))
             if self.data['phase'] == 'ending' and not self.is_final_block:
@@ -118,9 +127,9 @@ class BroadcastSchedule:
             if self.data['phase'] == 'ending' and self.is_final_block:
                 self.finish(now)
             else:
-                self.interrupt(now, 'Retrying the interrupted game in full')
+                self.interrupt(now, 'Retrying the interrupted game in full', game)
         else:
-            self.refresh(now)
+            self.refresh(now, game)
 
     @classmethod
     def poster_duration(cls, params):
@@ -157,22 +166,44 @@ class BroadcastSchedule:
     def is_final_block(self):
         return self.data['blocks_completed'] == self.BLOCKS_PER_DAY - 1
 
-    def following_game(self, game):
-        return self.games[(self.games.index(game) + 1) % len(self.games)]
+    def daily_lineup(self, day, previous):
+        day = day.isoformat()
+        priority = []
+        if previous is not None:
+            carry = previous['priority'] if previous['date'] == day else previous['games'][self.BLOCKS_PER_DAY:]
+            priority = [game for game in carry if game in self.games]
+        order = [game for game in self.games if game not in priority]
+        # A calendar preview and the eventual saved lineup must agree.
+        random.Random(day).shuffle(order)
+        return {'date': day, 'games': priority + order, 'priority': priority}
 
-    def next_opening(self, broadcast_started_at):
-        opening, _ = self.window(broadcast_started_at)
-        return (opening + timedelta(days=1)).timestamp()
+    @staticmethod
+    def lineup_game(lineup, block):
+        return lineup['games'][block % len(lineup['games'])]
+
+    def upcoming_game(self, block):
+        lineup = self.data['lineup']
+        if block >= self.BLOCKS_PER_DAY:
+            tomorrow = date.fromisoformat(lineup['date']) + timedelta(days=1)
+            lineup = self.daily_lineup(tomorrow, lineup)
+            block -= self.BLOCKS_PER_DAY
+        return self.lineup_game(lineup, block)
+
+    def next_opening(self):
+        tomorrow = date.fromisoformat(self.data['lineup']['date']) + timedelta(days=1)
+        return datetime.combine(tomorrow, self.open_time, self.ZONE).timestamp()
 
     def set_next_start(self, gameplay_end):
         next_poster = gameplay_end
         if self.is_final_block:
             stream_end = gameplay_end + self.poster_seconds
             self.data['stream_end_at'] = stream_end
-            next_poster = max(stream_end, self.next_opening(self.data['broadcast_started_at']))
+            next_poster = max(stream_end, self.next_opening())
         else:
             self.data.pop('stream_end_at', None)
-        self.data.update(next_start_at=next_poster + self.poster_seconds,
+        block = self.data['blocks_completed']
+        self.data.update(next_start_at=next_poster + self.poster_seconds, next_game=self.upcoming_game(block + 1),
+                         later_game=self.upcoming_game(block + 2),
                          final_stream=self.is_final_block)
 
     def save(self):
@@ -186,15 +217,30 @@ class BroadcastSchedule:
     def opening_deadline(self, now):
         return max(self.data['next_start_at'], now + self.opening_seconds)
 
-    def refresh(self, now):
+    def refresh(self, now, game=None):
         if self.data['phase'] in ('live', 'starting', 'ending'):
             return
         self.data.pop('ending', None)
         self.data.pop('transition', None)
         opening = self.opening_seconds
         earliest = self.allowed_start(max(now, self.data['deadline']))
+        if 'broadcast_started_at' in self.data and earliest >= self.next_opening():
+            self.data.pop('broadcast_started_at')
+            self.data['blocks_completed'] = 0
+        lineup = self.data.get('lineup')
+        day = self.window(earliest)[0].date()
+        if ('broadcast_started_at' not in self.data and
+                (lineup is None or lineup['date'] != day.isoformat() or set(lineup['games']) != set(self.games))):
+            lineup = self.data['lineup'] = self.daily_lineup(day, lineup)
+        block = self.data['blocks_completed']
+        if game in lineup['games'] and game != self.lineup_game(lineup, block):
+            order = lineup['games']
+            slot, requested = block % len(order), order.index(game)
+            order[slot], order[requested] = order[requested], order[slot]
+            self.data['slot_id'] = uuid.uuid4().hex
+        game = self.lineup_game(lineup, block)
         self.data.update(phase='overnight' if earliest > now else 'break',
-                         next_start_at=earliest + opening, next_game=self.data['game'])
+                         game=game, next_start_at=earliest + opening, next_game=game)
         self.save()
 
     def preparing(self, now):
@@ -220,9 +266,10 @@ class BroadcastSchedule:
         else:
             game = self.data['next_game']
             start = now + self.poster_seconds
-            self.data.update(phase='starting', game=game, next_game=self.following_game(game),
+            block = self.data['blocks_completed'] + 1
+            self.data.update(phase='starting', game=game, next_game=self.upcoming_game(block + 1),
                              deadline=start, next_start_at=start, slot_id=uuid.uuid4().hex,
-                             blocks_completed=self.data['blocks_completed'] + 1)
+                             blocks_completed=block)
             self.data['final_stream'] = self.is_final_block
         self.save()
 
@@ -234,8 +281,7 @@ class BroadcastSchedule:
         duration = self.data.get('resume_seconds', self.LIVE_SECONDS)
         if 'resume_seconds' not in self.data or 'midpoint_remaining' not in self.data:
             self.data['midpoint_remaining'] = self.LIVE_SECONDS / 2
-        self.data.update(phase='live', started_at=now, deadline=now + duration, session_seconds=duration,
-                         next_game=self.following_game(self.data['game']))
+        self.data.update(phase='live', started_at=now, deadline=now + duration, session_seconds=duration)
         self.set_next_start(now + duration)
         self.data.pop('resume_seconds', None)
         self.data.pop('retry_at', None)
@@ -262,19 +308,15 @@ class BroadcastSchedule:
         self.save()
 
     def finish(self, now):
-        opening = self.next_opening(self.data.pop('broadcast_started_at', self.data.get('started_at', now)))
-        self.data.update(game=self.data['next_game'], phase='overnight', blocks_completed=0,
-                         deadline=opening, slot_id=uuid.uuid4().hex)
+        self.data.pop('broadcast_started_at', None)
+        self.data.update(phase='overnight', blocks_completed=0, deadline=self.next_opening(),
+                         slot_id=uuid.uuid4().hex)
         self.refresh(now)
 
-    def interrupt(self, now, reason='Broadcast interrupted; retrying a full game'):
-        started = self.data.get('broadcast_started_at')
-        if started is not None and now >= self.next_opening(started):
-            self.data.pop('broadcast_started_at')
-            self.data['blocks_completed'] = 0
+    def interrupt(self, now, reason='Broadcast interrupted; retrying a full game', game=None):
         deadline = max(now, self.data['deadline']) if self.data['phase'] == 'overnight' else now
         self.data.update(phase='break', deadline=deadline, reason=reason, slot_id=uuid.uuid4().hex)
-        self.refresh(now)
+        self.refresh(now, game)
 
     def request_start(self, now, game=None, *, skip_countdown=False):
         if self.data['phase'] == 'starting':
@@ -285,33 +327,30 @@ class BroadcastSchedule:
             return
         if self.data['phase'] in ('live', 'ending', 'preparing'):
             return
-        if game is not None and game in self.games:
-            self.data['game'] = game
         for key in ('resume_seconds', 'retry_at', 'waiting_for_capture'):
             self.data.pop(key, None)
         if skip_countdown:
             self.data['skip_countdown'] = True
-        self.interrupt(now, 'Starting the requested broadcast')
+        self.interrupt(now, 'Starting the requested broadcast', game)
 
     def upcoming(self, now, count=8):
         in_game = self.data['phase'] in ('live', 'ending')
-        game = self.data['next_game'] if in_game else self.data['game']
         start = max(now, self.data['next_start_at'])
         block = self.data['blocks_completed'] + int(in_game)
-        opening, _ = self.window(self.data.get('broadcast_started_at', start - self.opening_seconds))
-        if block == self.BLOCKS_PER_DAY:
-            opening += timedelta(days=1)
-            block = 0
+        lineup = self.data['lineup']
+        day = date.fromisoformat(lineup['date'])
         result = []
         for _ in range(count):
-            result.append({'key': f'{opening.date()}:{block}', 'game': game, 'start': start})
-            game = self.following_game(game)
+            if block == self.BLOCKS_PER_DAY:
+                day += timedelta(days=1)
+                lineup = self.daily_lineup(day, lineup)
+                block = 0
+            result.append({'key': f'{day}:{block}', 'game': self.lineup_game(lineup, block), 'start': start})
             block += 1
             start += self.LIVE_SECONDS + self.poster_seconds
             if block == self.BLOCKS_PER_DAY:
-                opening += timedelta(days=1)
+                opening = datetime.combine(day + timedelta(days=1), self.open_time, self.ZONE)
                 start = max(start + self.poster_seconds, opening.timestamp() + self.poster_seconds)
-                block = 0
         return result
 
 

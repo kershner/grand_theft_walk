@@ -91,23 +91,30 @@ def read_schedule(path):
     return schedule if isinstance(schedule, dict) and schedule.get('phase') else {}
 
 
-def schedule_countdown(schedule):
+def schedule_countdown(schedule, *, now=None):
     if schedule.get('phase'):
         phase = schedule['phase']
         if phase == 'preparing':
             return 'Preparing the broadcast'
         if phase == 'starting' and schedule.get('waiting_for_capture'):
             return f"Loading {get_game(schedule['game']).title}"
-        next_game = phase == 'live' and not schedule.get('final_stream')
+        game_handoff = phase == 'live' and not schedule.get('final_stream')
         deadline = schedule.get('deadline') if phase in ('live', 'ending') else schedule.get('next_start_at')
-        if next_game:
+        if game_handoff:
             deadline = schedule.get('next_start_at', deadline)
         if type(deadline) not in (int, float) or not math.isfinite(deadline):
             return ''
-        remaining = deadline - time.time()
+        remaining = deadline - (time.time() if now is None else now)
         duration = duration_text(remaining if phase in ('starting', 'ending') else math.ceil(remaining / 60) * 60)
-        live_label = 'Closing countdown in' if schedule.get('final_stream') else 'Next game in'
-        label = {'live': live_label, 'starting': 'Walking starts in',
+        if game_handoff:
+            next_game = schedule.get('next_game')
+            if not next_game:
+                return ''
+            text = f'{get_game(next_game).title} in {duration}'
+            if later_game := schedule.get('later_game'):
+                text += f' • Later: {get_game(later_game).title}'
+            return text
+        label = {'live': 'Closing countdown in', 'starting': 'Walking starts in',
                  'ending': 'Stream ends in'}.get(phase, 'Next stream in')
         text = f'{label} {duration}'
         if phase not in ('live', 'ending'):
@@ -431,17 +438,18 @@ class ChatBot:
         if starts_at <= now or not schedule.get('next_game'):
             return []
 
-        title = get_game(schedule['next_game']).title
-        final = schedule.get('final_stream')
-        countdown_at = schedule.get('stream_end_at', schedule['deadline']) if final else starts_at
-        countdown = duration_text(math.ceil((countdown_at - now) / 60) * 60)
-        if final:
+        if schedule.get('final_stream'):
+            title = get_game(schedule['next_game']).title
+            countdown_at = schedule.get('stream_end_at', schedule['deadline'])
+            countdown = duration_text(math.ceil((countdown_at - now) / 60) * 60)
             zone = BroadcastSchedule.ZONE
             same_day = datetime.fromtimestamp(starts_at, zone).date() == datetime.fromtimestamp(now, zone).date()
             day = 'later today' if same_day else 'tomorrow'
             message = f'Stream ending in {countdown}.  Back {day} with {title}'
         else:
-            message = f"{title} walkin' is up next! Starting in {countdown}."
+            message = schedule_countdown(schedule, now=now)
+            if not message:
+                return []
         if self.schedule_record is not None:
             record = self.schedule_record.with_name(self.schedule_record.name + '-chat-midpoint')
             try:

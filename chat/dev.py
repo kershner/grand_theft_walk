@@ -51,7 +51,11 @@ def create_app(state_dir=None, start_runtime=True, game="san_andreas", schedule_
                 sync = {key: saved.get(key) for key in ('last_synced', 'error')}
             except FileNotFoundError:
                 pass
+        game = GAMES.get(schedule.get('game'))
+        next_game = GAMES.get(schedule.get('next_game'))
         return jsonify({'phase': schedule.get('phase'), 'game': schedule.get('game'),
+                        'game_title': game.title if game else None,
+                        'next_game_title': next_game.title if next_game else None,
                         'countdown': schedule_countdown(schedule),
                         'deadline': schedule.get('next_start_at'), 'next_game': schedule.get('next_game'),
                         'updated': schedule.get('updated'), 'reason': schedule.get('reason'),
