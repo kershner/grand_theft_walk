@@ -19,9 +19,6 @@ from games import ACTIVE_GAMES, ROOT, get_game
 POSTERS = {game: f"{game}_poster_2560x1440.png" for game in ACTIVE_GAMES}
 POSTER_MUSIC_FADE_FILTER = 'GTW Countdown Fade'
 POSTER_FADE_SECONDS = 3
-POSTER_SHADOW_OFFSET = 4
-POSTER_SHADOW_FILTER = 'GTW Dark Shadow'
-POSTER_SHADOW_SETTINGS = {'brightness': -1.0, 'opacity': 0.75}
 
 
 def configure_poster_music(client, plan, *, root=ROOT, check=False):
@@ -132,13 +129,11 @@ def configure_posters(client, plan, *, check=False):
                 raise ValueError(f'OBS source name {name!r} is already in use.')
         if poster_scene(game) in inputs or poster_scene(game) in game_scenes:
             raise ValueError('A managed poster scene name is already in use by a game source.')
-        shadow = f'GTW Poster Text Shadow - {game}'
-        if shadow in inputs or shadow in game_scenes:
-            raise ValueError(f'OBS source name {shadow!r} is already in use by a game source.')
     if check:
         return
     for row in plan:
-        scene = poster_scene(row['game'])
+        game = row['game']
+        scene = poster_scene(game)
         if scene not in scenes:
             client.create_scene(scene)
         items = client.get_scene_item_list(scene).scene_items
@@ -157,9 +152,8 @@ def configure_posters(client, plan, *, check=False):
         client.set_scene_item_enabled(scene, item_id, True)
         width, height = row['canvas']
         # Separate sources allow a smaller countdown beneath the centered message.
-        text_layers = {}
         for countdown in (False, True):
-            name = f"GTW {'Countdown' if countdown else 'Status'} - {row['game']}"
+            name = f"GTW {'Countdown' if countdown else 'Status'} - {game}"
             font_size = round(height / (18 if countdown else 12))
             transform = {
                 'positionX': width / 2, 'positionY': height - height / (18 if countdown else 8),
@@ -168,10 +162,10 @@ def configure_posters(client, plan, *, check=False):
                 'cropLeft': 0, 'cropRight': 0, 'cropTop': 0, 'cropBottom': 0}
             settings = {'text': '', 'read_from_file': False, 'color': 0xFFFFFF, 'opacity': 100,
                         'bk_opacity': 0, 'outline': True, 'outline_color': 0,
-                        'outline_size': max(2, round(height / 240)), 'outline_opacity': 100,
+                        'outline_size': max(2, round(height * 5 / 1080)), 'outline_opacity': 100,
                         'font': {'face': 'Arial', 'size': font_size, 'flags': 1},
                         'align': 'center', 'valign': 'bottom', 'vertical': False,
-                        # Keep both scene items anchored to the same texture size as digits change.
+                        # Keep the text anchored as digits change.
                         'extents': True, 'extents_wrap': False, 'extents_cx': width, 'extents_cy': 2 * font_size}
             statuses = [item for item in items if item['sourceName'] == name]
             if name not in inputs:
@@ -181,67 +175,19 @@ def configure_posters(client, plan, *, check=False):
                            client.create_scene_item(scene, name, True).scene_item_id)
                 client.set_input_settings(name, settings, True)
             client.set_scene_item_transform(scene, text_id, transform)
+            client.set_scene_item_index(scene, text_id, len(client.get_scene_item_list(scene).scene_items) - 1)
             client.set_scene_item_locked(scene, text_id, True)
             client.set_scene_item_enabled(scene, text_id, True)
-            text_layers[name] = (text_id, transform)
-        configure_poster_shadow(client, row['game'], text_layers)
+        remove_poster_shadows(client, game)
 
 
-def configure_poster_shadow(client, game, text_layers):
-    """Composite both live text sources before applying a single shadow filter."""
+def remove_poster_shadows(client, game):
+    """Detach the offset shadow layers created by previous poster layouts."""
     scene = poster_scene(game)
-    shadow = f'GTW Poster Text Shadow - {game}'
-    scenes = {row['sceneName'] for row in client.get_scene_list().scenes}
-    if shadow not in scenes:
-        client.create_scene(shadow)
-
-    shadow_text = {}
-    for item in client.get_scene_item_list(shadow).scene_items:
-        name, item_id = item['sourceName'], item['sceneItemId']
-        if name in text_layers and name not in shadow_text:
-            shadow_text[name] = item_id
-        else:
-            client.remove_scene_item(shadow, item_id)
-    for name, (_, transform) in text_layers.items():
-        item_id = shadow_text.get(name)
-        if item_id is None:
-            item_id = client.create_scene_item(shadow, name, True).scene_item_id
-        client.set_scene_item_transform(shadow, item_id, transform)
-        client.set_scene_item_enabled(shadow, item_id, True)
-        client.set_scene_item_locked(shadow, item_id, True)
-
-    has_filter = False
-    for row in client.get_source_filter_list(shadow).filters:
-        if row['filterName'] == POSTER_SHADOW_FILTER and row['filterKind'] == 'color_filter_v2':
-            has_filter = True
-        else:
-            client.remove_source_filter(shadow, row['filterName'])
-    if has_filter:
-        client.set_source_filter_settings(shadow, POSTER_SHADOW_FILTER, POSTER_SHADOW_SETTINGS, False)
-    else:
-        client.create_source_filter(shadow, POSTER_SHADOW_FILTER, 'color_filter_v2', POSTER_SHADOW_SETTINGS)
-    client.set_source_filter_enabled(shadow, POSTER_SHADOW_FILTER, True)
-
-    legacy = {f'GTW Status Shadow - {game}', f'GTW Countdown Shadow - {game}'}
-    shadow_id = None
+    shadows = {f'GTW {label} Shadow - {game}' for label in ('Status', 'Countdown', 'Poster Text')}
     for item in client.get_scene_item_list(scene).scene_items:
-        name, item_id = item['sourceName'], item['sceneItemId']
-        if name == shadow and shadow_id is None:
-            shadow_id = item_id
-        elif name == shadow or name in legacy:
-            client.remove_scene_item(scene, item_id)
-    if shadow_id is None:
-        shadow_id = client.create_scene_item(scene, shadow, True).scene_item_id
-    client.set_scene_item_transform(scene, shadow_id, {
-        'positionX': POSTER_SHADOW_OFFSET, 'positionY': POSTER_SHADOW_OFFSET,
-        'alignment': 5, 'rotation': 0.0, 'scaleX': 1.0, 'scaleY': 1.0,
-        'boundsType': 'OBS_BOUNDS_NONE', 'cropLeft': 0, 'cropRight': 0,
-        'cropTop': 0, 'cropBottom': 0})
-    top = len(client.get_scene_item_list(scene).scene_items) - 1
-    for item_id in (shadow_id, *(text_id for text_id, _ in text_layers.values())):
-        client.set_scene_item_index(scene, item_id, top)
-    client.set_scene_item_enabled(scene, shadow_id, True)
-    client.set_scene_item_locked(scene, shadow_id, True)
+        if item['sourceName'] in shadows:
+            client.remove_scene_item(scene, item['sceneItemId'])
 
 
 def configure_backgrounds(client, settings, *, root=ROOT, check=False):
