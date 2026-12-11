@@ -166,16 +166,30 @@ class BroadcastSchedule:
     def is_final_block(self):
         return self.data['blocks_completed'] == self.BLOCKS_PER_DAY - 1
 
-    def daily_lineup(self, day, previous):
+    def daily_lineup(self, day, previous, completed=0):
         day = day.isoformat()
         priority = []
+        previous_game = None
         if previous is not None:
-            carry = previous['priority'] if previous['date'] == day else previous['games'][self.BLOCKS_PER_DAY:]
+            carry = self.cycle_tail(previous, completed)
             priority = [game for game in carry if game in self.games]
+            previous_game = (self.lineup_game(previous, completed - 1) if completed
+                             else previous.get('previous_game'))
         order = [game for game in self.games if game not in priority]
         # A calendar preview and the eventual saved lineup must agree.
         random.Random(day).shuffle(order)
-        return {'date': day, 'games': priority + order, 'priority': priority}
+        if not priority and len(order) > 1 and order[0] == previous_game:
+            order[0], order[1] = order[1], order[0]
+        return {'date': day, 'games': priority + order, 'priority': priority, 'previous_game': previous_game}
+
+    @staticmethod
+    def cycle_tail(lineup, completed):
+        # The priority prefix finishes a cycle that began on an earlier day.
+        # Full cycles start just after that prefix, even as the order wraps.
+        order = lineup['games']
+        remaining = (len(lineup['priority']) - completed) % len(order)
+        start = completed % len(order)
+        return (order + order)[start:start + remaining]
 
     @staticmethod
     def lineup_game(lineup, block):
@@ -185,7 +199,7 @@ class BroadcastSchedule:
         lineup = self.data['lineup']
         if block >= self.BLOCKS_PER_DAY:
             tomorrow = date.fromisoformat(lineup['date']) + timedelta(days=1)
-            lineup = self.daily_lineup(tomorrow, lineup)
+            lineup = self.daily_lineup(tomorrow, lineup, self.BLOCKS_PER_DAY)
             block -= self.BLOCKS_PER_DAY
         return self.lineup_game(lineup, block)
 
@@ -224,20 +238,26 @@ class BroadcastSchedule:
         self.data.pop('transition', None)
         opening = self.opening_seconds
         earliest = self.allowed_start(max(now, self.data['deadline']))
+        completed = 0
         if 'broadcast_started_at' in self.data and earliest >= self.next_opening():
             self.data.pop('broadcast_started_at')
+            completed = self.data['blocks_completed']
             self.data['blocks_completed'] = 0
         lineup = self.data.get('lineup')
         day = self.window(earliest)[0].date()
         if ('broadcast_started_at' not in self.data and
                 (lineup is None or lineup['date'] != day.isoformat() or set(lineup['games']) != set(self.games))):
-            lineup = self.data['lineup'] = self.daily_lineup(day, lineup)
+            lineup = self.data['lineup'] = self.daily_lineup(day, lineup, completed)
         block = self.data['blocks_completed']
         if game in lineup['games'] and game != self.lineup_game(lineup, block):
             order = lineup['games']
             slot, requested = block % len(order), order.index(game)
-            order[slot], order[requested] = order[requested], order[slot]
-            self.data['slot_id'] = uuid.uuid4().hex
+            remaining = len(self.cycle_tail(lineup, block)) or len(order)
+            previous_game = self.lineup_game(lineup, block - 1) if block else lineup.get('previous_game')
+            if (requested - slot) % len(order) < remaining and game != previous_game:
+                order[slot], order[requested] = order[requested], order[slot]
+                lineup['priority'] = order[:len(lineup['priority'])]
+                self.data['slot_id'] = uuid.uuid4().hex
         game = self.lineup_game(lineup, block)
         self.data.update(phase='overnight' if earliest > now else 'break',
                          game=game, next_start_at=earliest + opening, next_game=game)
@@ -264,10 +284,10 @@ class BroadcastSchedule:
             self.data.update(phase='ending', deadline=now + self.poster_seconds)
             self.set_next_start(now)
         else:
-            game = self.data['next_game']
             start = now + self.poster_seconds
             block = self.data['blocks_completed'] + 1
-            self.data.update(phase='starting', game=game, next_game=self.upcoming_game(block + 1),
+            self.data.update(phase='starting', game=self.upcoming_game(block),
+                             next_game=self.upcoming_game(block + 1), later_game=self.upcoming_game(block + 2),
                              deadline=start, next_start_at=start, slot_id=uuid.uuid4().hex,
                              blocks_completed=block)
             self.data['final_stream'] = self.is_final_block
@@ -308,8 +328,11 @@ class BroadcastSchedule:
         self.save()
 
     def finish(self, now):
+        opening = self.next_opening()
+        day = self.window(self.allowed_start(max(now, opening)))[0].date()
+        lineup = self.daily_lineup(day, self.data['lineup'], self.BLOCKS_PER_DAY)
         self.data.pop('broadcast_started_at', None)
-        self.data.update(phase='overnight', blocks_completed=0, deadline=self.next_opening(),
+        self.data.update(phase='overnight', blocks_completed=0, deadline=opening, lineup=lineup,
                          slot_id=uuid.uuid4().hex)
         self.refresh(now)
 
@@ -343,7 +366,7 @@ class BroadcastSchedule:
         for _ in range(count):
             if block == self.BLOCKS_PER_DAY:
                 day += timedelta(days=1)
-                lineup = self.daily_lineup(day, lineup)
+                lineup = self.daily_lineup(day, lineup, self.BLOCKS_PER_DAY)
                 block = 0
             result.append({'key': f'{day}:{block}', 'game': self.lineup_game(lineup, block), 'start': start})
             block += 1

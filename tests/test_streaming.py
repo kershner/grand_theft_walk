@@ -247,6 +247,39 @@ class ScheduledBroadcastTests(StateTestCase):
             self.assertEqual(restored.data['game'], plan[2]['game'])
             self.assertEqual(restored.data['lineup']['priority'], [plan[2]['game']])
 
+    def test_saved_vice_city_slot_previews_gta_v_after_gta_iii(self):
+        from core.files import write_state
+
+        now = self.at('2026-12-10T19:00:00')
+        order = ['san_andreas', 'vice_city', 'gta_iii', 'gta_v']
+        write_state(self.path, dict(game='vice_city', phase='live', deadline=now + 3600,
+                                   broadcast_started_at=now - 3600, blocks_completed=5, slot_id='vice-city',
+                                   lineup={'date': '2026-12-10', 'games': order, 'priority': []},
+                                   next_game='gta_iii', later_game='vice_city'))
+        params = {'ROTATION': {'games': order}}
+        restored = self.Schedule(params, now=now, path=self.path, resume_live=True)
+
+        self.assertEqual(restored.data['game'], 'vice_city')
+        self.assertEqual(restored.data['next_game'], 'gta_iii')
+        self.assertEqual(restored.data['later_game'], 'gta_v')
+        self.assertEqual([slot['game'] for slot in restored.upcoming(now, count=2)], ['gta_iii', 'gta_v'])
+        restored.advance(restored.data['deadline'])
+        self.assertEqual(restored.data['game'], 'gta_iii')
+        restored.start(restored.data['next_start_at'])
+        restored.advance(restored.data['deadline'])
+        restored.finish(restored.data['deadline'])
+        self.assertEqual(restored.data['game'], 'gta_v')
+
+    def test_preview_preserves_full_cycles_across_multiple_broadcast_days(self):
+        games = ['san_andreas', 'vice_city', 'gta_iii', 'gta_v']
+        schedule = self.Schedule({'ROTATION': {'games': games}}, now=self.now, path=self.path)
+        preview = [slot['game'] for slot in schedule.upcoming(self.now, count=32)]
+
+        for start in range(0, len(preview), len(games)):
+            self.assertCountEqual(preview[start:start + len(games)], games)
+        for first, second in zip(preview, preview[1:]):
+            self.assertNotEqual(first, second)
+
     def test_interrupted_broadcast_rolls_over_when_restarted_at_the_next_opening(self):
         schedule = self.schedule()
         schedule.start(self.now)
@@ -257,6 +290,7 @@ class ScheduledBroadcastTests(StateTestCase):
         restored = self.schedule(self.at('2026-11-26T09:00:00'))
         self.assertEqual(restored.data['lineup']['date'], '2026-11-26')
         self.assertEqual(restored.data['blocks_completed'], 0)
+        self.assertEqual(restored.data['lineup']['priority'], schedule.data['lineup']['games'][1:])
 
     def test_2359_broadcast_runs_full_session_across_midnight(self):
         now = self.at('2026-11-25T23:59:00')
@@ -381,6 +415,18 @@ class ScheduledBroadcastTests(StateTestCase):
         self.assertEqual(schedule.data['next_start_at'], self.now + schedule.poster_seconds)
         schedule.start(self.now + schedule.poster_seconds)
         self.assertEqual(schedule.data['session_seconds'], 7200)
+
+    def test_start_command_cannot_repeat_a_game_in_the_unfinished_cycle(self):
+        schedule = self.schedule()
+        first_game = schedule.data['game']
+        schedule.start(self.now)
+        now = schedule.data['deadline']
+        schedule.advance(now)
+        next_game = schedule.data['game']
+        schedule.interrupt(now)
+        schedule.request_start(now, first_game)
+
+        self.assertEqual(schedule.data['game'], next_game)
 
     def test_start_command_leaves_active_broadcast_untouched(self):
         schedule = self.schedule()
