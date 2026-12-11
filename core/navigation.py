@@ -306,7 +306,6 @@ class RecoveryEpisode:
     attempts: int = 0
     side: int = None
     healthy_since: float = None
-    cycle_at: float = None
 
     def succeeded(self, position, active_time, healthy):
         useful = forward_displacement(self.origin, position, self.heading) >= 3

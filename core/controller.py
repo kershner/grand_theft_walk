@@ -66,7 +66,7 @@ class Walking:
 
     def __init__(self, graph=None, navigation_error=None, focused=None, bindings=None,
                  turn_multiplier=1, exploration_path=None, seconds_per_step=SECONDS_PER_STEP,
-                 recovery_jump_setup=(1.5, 1.5, .25), turn_alignment=(.65, 1.)):
+                 turn_alignment=(.65, 1.)):
         bindings = bindings if bindings is not None else {"forward": "w", "back": "s", "walk": "f2"}
         self.keys = Keys(bindings, focused=focused)
         self.walk_modifier = {"walk"} if "walk" in bindings else set()
@@ -75,7 +75,6 @@ class Walking:
         self.smooth_turn = SmoothTurn(speed=80 * turn_multiplier, acceleration=120 * turn_multiplier)
         self.turn_multiplier = turn_multiplier
         self.seconds_per_step = seconds_per_step
-        self.recovery_jump_setup = recovery_jump_setup
         self.turn_alignment = turn_alignment
         self.terrain = self.pilot = self.navigation_history = None
         self.manual_turn = 0
@@ -184,7 +183,7 @@ class Walking:
         if action and action.phase in ('settling', 'grace'):
             if not action.recovery:
                 self.pilot.reset_recovery_cycle()
-            elif (self.pilot.progress_only and self.pilot.episode and state.get('standing')
+            elif (self.pilot.episode and state.get('standing')
                   and forward_displacement(action.origin, position, self.pilot.course) >= RECOVERY_FORWARD_DISTANCE):
                 self.pilot.complete_recovery(position)
         self.jump_action = self.recovery_jump_request = None
@@ -211,7 +210,6 @@ class Walking:
         if action.started is None:
             action.started, action.origin = now, position
         age = now - action.started
-        back_distance, back_timeout, approach_time = self.recovery_jump_setup
         facing = state.get('camera_heading')
         facing = state['heading'] if facing is None else facing
         request = None
@@ -243,9 +241,9 @@ class Walking:
                 return None
             action.phase = 'airborne'
         elif action.phase == 'back':
-            if math.dist(position[:2], action.origin[:2]) >= back_distance or age >= back_timeout:
+            if math.dist(position[:2], action.origin[:2]) >= 1.3 or age >= 4.:
                 action.phase, action.started = 'approach', now
-        elif action.phase == 'approach' and (action.normal_jump or age >= approach_time):
+        elif action.phase == 'approach' and (action.normal_jump or age >= .25):
             if grounded:
                 request = control_request()
                 request['recovery'] = True
@@ -478,7 +476,7 @@ class Walking:
             can_jump=self.jump_supported,
             commanded=self.commanded)
         if self.pilot.request_jump:
-            normal_jump = progress_only and self.pilot.attempts == 1
+            normal_jump = self.pilot.attempts == 1
             self.jump_action = JumpAction('approach' if normal_jump else 'back', now, position,
                                           recovery=True, normal_jump=normal_jump)
             return self.jump_motion(state, now)
@@ -548,7 +546,6 @@ class Controller:
                                 turn_multiplier=getattr(backend, "TURN_MULTIPLIER", 1),
                                 exploration_path=self.state_dir / "exploration",
                                 seconds_per_step=getattr(backend, "SECONDS_PER_STEP", SECONDS_PER_STEP),
-                                recovery_jump_setup=getattr(backend, "RECOVERY_JUMP_SETUP", (1.5, 1.5, .25)),
                                 turn_alignment=getattr(backend, "TURN_ALIGNMENT", (.65, 1.)))
         terrain_factory = getattr(backend, "make_terrain", None)
         if terrain_factory is None:

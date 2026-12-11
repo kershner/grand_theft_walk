@@ -453,7 +453,7 @@ class ExplorationTests(StateTestCase):
         pilot.course = pilot.forward_heading = 0.
         with (patch('core.terrain.random.choice', return_value=-1) as choose,
               patch('core.terrain.random.uniform', side_effect=map(math.radians, (21, 38))) as draw):
-            for now, expected in ((0., 0), (4., -21), (8., 38)):
+            for now, expected in enumerate((0, 0, -21, -21, -21, 38)):
                 pilot.journey_time = now
                 pilot.recover((0., 0., 0.), 0., now, 'blocked', can_jump=True)
                 self.assertAlmostEqual(math.degrees(pilot.course), expected)

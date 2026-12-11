@@ -927,7 +927,6 @@ class WalkingPilot:
         self.attempts = 0
         if self.episode:
             self.episode.attempts = 0
-            self.episode.cycle_at = None
 
     def complete_recovery(self, position):
         episode = self.episode
@@ -944,15 +943,8 @@ class WalkingPilot:
             self.episode = RecoveryEpisode(position, self.forward_heading, self.journey_time)
         episode = self.episode
         sliding = event == 'sliding'
-        if (not self.progress_only and episode.cycle_at is not None
-                and self.journey_time - episode.cycle_at >= 12):
-            self.reset_recovery_cycle()
-        jump_attempts = 2 if self.progress_only else 1
         if event == 'blocked':
             episode.attempts = episode.attempts % RECOVERY_STEPS + 1
-            if self.progress_only and not can_jump:
-                episode.attempts = max(episode.attempts, jump_attempts)
-            episode.cycle_at = self.journey_time
         self.attempts = episode.attempts
         self.stalls += int(event == 'blocked')
         self.slow_turns += int(event in ('slow', 'sliding'))
@@ -963,7 +955,7 @@ class WalkingPilot:
         self.phase = 'detouring'
         if sliding or abs(angle_delta(self.course, self.forward_heading)) < .35:
             self.blocked_forward_position = position
-        self.request_jump = event == 'blocked' and can_jump and episode.attempts <= jump_attempts
+        self.request_jump = event == 'blocked' and can_jump and episode.attempts < RECOVERY_STEPS
         if not self.request_jump:
             travel_heading = self.walking_speed.travel_heading if sliding else None
             if travel_heading is not None:

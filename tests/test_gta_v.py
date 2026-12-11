@@ -209,7 +209,7 @@ class GTAVTests(StateTestCase):
         for clear_on in (1, 2, 3):
             with self.subTest(clear_on=clear_on), patch("core.controller.Keys") as keys:
                 walker = Walking(bindings=game.WALK_KEYS, turn_multiplier=game.TURN_MULTIPLIER,
-                                 recovery_jump_setup=game.RECOVERY_JUMP_SETUP, turn_alignment=game.TURN_ALIGNMENT)
+                                 turn_alignment=game.TURN_ALIGNMENT)
                 walker.terrain = game.make_terrain(None)
                 walker.jump_supported = True
                 state = {"position": {"x": 0., "y": 0., "z": 0.}, "heading": 0., "camera_heading": 0.,

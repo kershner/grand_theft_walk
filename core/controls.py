@@ -301,7 +301,7 @@ class HighJump:
                     and state["vertical_speed"] > 0)
                 ):
                     boost = getattr(self.game, "boost_jump", None)
-                    if boost is not None and boost(state):
+                    if self.action != 'normal_jump' and boost is not None and boost(state):
                         logger.info("Jump takeoff adjusted")
                     self.result = "airborne"
                     self.cancel()
@@ -335,15 +335,16 @@ class HighJump:
             return
         if self.binder is not None:
             self.binder(self.game, self.bindings)
-        self.action = action
         key, press_seconds = action, .12
         if action == 'jump' and request.get('recovery'):
             if request.get('normal'):
+                action = 'normal_jump'
                 key = self.normal_key
                 press_seconds = getattr(type(self.game), 'NORMAL_JUMP_PRESS_SECONDS', .12)
             else:
                 key = self.recovery_key
                 press_seconds = getattr(type(self.game), 'RECOVERY_JUMP_PRESS_SECONDS', .12)
+        self.action = action
         self.keys.set({key})
         self.player = (state["ped"], state["identity"])
         self.release_at = now + press_seconds

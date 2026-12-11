@@ -155,7 +155,7 @@ class HighJumpTests(StateTestCase):
         self.request = {"id": "jump-1", "issued": time.time()}
 
 
-    def test_normal_jump_is_boosted_once_after_takeoff(self):
+    def test_manual_jump_is_boosted_once_after_takeoff(self):
         self.jump.tick(self.request, self.state, 10)
         self.assertEqual(self.jump.result, 'accepted')
         self.keys.set.assert_called_once_with({"jump"})
@@ -168,6 +168,17 @@ class HighJumpTests(StateTestCase):
         self.game.boost_jump.assert_called_once_with(self.state)
         self.assertEqual(self.jump.result, 'airborne')
         self.assertIsNone(self.jump.player)
+
+    def test_recovery_only_boosts_the_high_jump(self):
+        for normal in (True, False):
+            self.state.update(standing=True, in_air=False, vertical_speed=0.)
+            request = dict(self.request, id=str(normal), recovery=True, normal=normal)
+            self.jump.tick(request, self.state, 10)
+            self.assertEqual(self.jump.result, 'accepted')
+            self.state.update(standing=False, in_air=True, vertical_speed=.12)
+            self.jump.tick(request, self.state, 10.1)
+            self.assertEqual(self.jump.result, 'airborne')
+            self.assertEqual(self.game.boost_jump.call_count, 0 if normal else 1)
 
 
     def test_expired_request_and_failed_takeoff_never_boost(self):
