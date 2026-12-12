@@ -342,7 +342,7 @@ class WalkingPilot:
             except (OSError, ValueError, sqlite3.Error) as error:
                 logger.warning('Could not save navigation reset: %s', error)
 
-    def pause(self, now, *, water=False, reset_loop=True):
+    def pause(self, now, *, water=False, reset_loop=True, preserve_motion=False):
         self.alignment_stall = None
         if not water:
             self.water_escape = None
@@ -352,7 +352,8 @@ class WalkingPilot:
             self.journey_boundary = True
         if self.episode:
             self.episode.healthy_since = None
-        self.walking_speed.pause()
+        if not preserve_motion:
+            self.walking_speed.pause()
 
     def clear_route_history(self, reason='discontinuous movement', *, reset_loop=True):
         # Break the walking connection, retaining earlier lives for comparison.
@@ -494,9 +495,7 @@ class WalkingPilot:
             self.repeat_match = None
             self.repeated_distance = 0.
         span = self.journey_distance - self.repeat_started_distance
-        return (self.repeated_distance >= 80 and self.repeated_distance >= span * .8
-                and self.journey_time - self.last_route_change_time >= 60
-                and self.journey_distance - self.last_route_change_distance >= 120)
+        return self.repeated_distance >= 80 and self.repeated_distance >= span * .8
 
     def record_sample(self, row):
         self.history.sample(row, heading=getattr(self, 'observed_facing', None), course=self.course,
@@ -513,19 +512,25 @@ class WalkingPilot:
         lifetime = 600 if kind == 'route' else 300
         while events and not 0 <= now - events[0][0] <= lifetime:
             events.popleft()
-        if events and (math.dist(position[:2], events[0][1][:2]) > (8 if kind == 'route' else 60)
-                       or abs(position[2] - events[0][1][2]) > 2.5):
-            events.clear()
-        if events and now - events[-1][0] < (60 if kind == 'route' else 2):
+        if events:
+            _, origin, heading = events[0]
+            separation = math.dist(position[:2], origin[:2])
+            changed_level = abs(position[2] - origin[2]) > 2.5
+            if kind == 'route':
+                if separation > 3 or changed_level or abs(angle_delta(heading, facing)) > .25:
+                    return  # Wait for another pass through the same part of the route.
+            elif separation > 60 or changed_level:
+                events.clear()
+        if events and now - events[-1][0] < (30 if kind == 'route' else 2):
             return
         events.append((now, position, facing))
-        if len(events) < (3 if kind == 'route' else 12) or now - events[0][0] < 120:
+        if len(events) < (3 if kind == 'route' else 12) or now - events[0][0] < 60:
             return
         returns = []
         for when, point, heading in events:
             if (math.dist(point[:2], position[:2]) <= (3 if kind == 'route' else 4)
                     and abs(angle_delta(heading, facing)) <= .25
-                    and (not returns or when - returns[-1] >= (60 if kind == 'route' else 20))):
+                    and (not returns or when - returns[-1] >= (30 if kind == 'route' else 20))):
                 returns.append(when)
         if len(returns) >= 3 and not self.loop_respawn:
             self.loop_respawn = True
@@ -562,14 +567,16 @@ class WalkingPilot:
         loop = self.repeated_route(position)
         if self.progress_only:
             return False
+        if loop:
+            self.confirm_loop('route', position, facing, now)
+            loop = (self.journey_time - self.last_route_change_time >= 60
+                    and self.journey_distance - self.last_route_change_distance >= 120)
         recent = [row for row in self.journey if self.journey_time - row[0] <= 60]
         confined = (self.journey_time - recent[0][0] >= 60
                     and all(math.dist(position[:2], point[:2]) < 12
                             for _, point, _ in recent))
         if not loop and not confined:
             return False
-        if loop:
-            self.confirm_loop('route', position, facing, now)
         self.abandoned_courses.append((position, self.forward_heading, self.journey_time))
         self.abandoned_courses = deque(
             (item for item in self.abandoned_courses if self.journey_time - item[2] < 1800),

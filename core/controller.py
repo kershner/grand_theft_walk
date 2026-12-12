@@ -6,7 +6,7 @@ import random
 import sqlite3
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from core.controls import (
     HighJump,
@@ -31,12 +31,29 @@ logger = logging.getLogger(__name__)
 SECONDS_PER_STEP = 1.0
 WALK_SPEED_MULTIPLIER = 0.75
 JUMP_LANDING_GRACE = 3.0
+RECOVERY_JUMP_LANDING_GRACE = 1.0
 JUMP_GROUND_SETTLE = .6
 JUMP_STALL_SECONDS = 4.
 JUMP_STALL_DISTANCE = .35
-NO_PROGRESS_SECONDS = 120
-PROGRESS_DISTANCE = 8.
+NO_PROGRESS_SECONDS = 60
+PROGRESS_DISTANCE = 4.
 SWEEP_HEADINGS = 12
+REVERSE_STALL_SECONDS = 1.
+REVERSE_PROGRESS_DISTANCE = .1
+
+
+@dataclass
+class ReverseProgress:
+    origin: tuple = None
+    started: float = 0.
+    observed_at: float = None
+
+    def blocked(self, position, heading, now, *, commanded):
+        if (not commanded or self.observed_at is None or not 0 <= now - self.observed_at <= 1
+                or forward_displacement(self.origin, position, heading) >= REVERSE_PROGRESS_DISTANCE):
+            self.origin, self.started = position, now
+        self.observed_at = now
+        return now - self.started >= REVERSE_STALL_SECONDS
 
 
 @dataclass
@@ -49,6 +66,7 @@ class JumpAction:
     recovery: bool = False
     normal_jump: bool = False
     airborne_origin: tuple = None
+    reverse_progress: ReverseProgress = field(default_factory=ReverseProgress)
 
 
 @dataclass
@@ -59,6 +77,7 @@ class RecoverySweep:
     phase: str = 'back'
     headings: int = 0
     checkpoint: float = 0.
+    reverse_progress: ReverseProgress = field(default_factory=ReverseProgress)
 
 
 class Walking:
@@ -176,7 +195,7 @@ class Walking:
         if self.jump_action and request_id == self.jump_action.request_id and result in ('failed', 'rejected', 'cancelled'):
             self.jump_action.phase = 'failed'
 
-    def finish_jump(self, state, now):
+    def finish_jump(self, state, now, *, keep_walking=False):
         """Break ground connections and count a recovery jump that cleared the obstacle."""
         position = tuple(state['position'][a] for a in ('x', 'y', 'z'))
         action = self.jump_action
@@ -188,11 +207,12 @@ class Walking:
                 self.pilot.complete_recovery(position)
         self.jump_action = self.recovery_jump_request = None
         self.navigator.break_connection()
-        self.pilot.pause(now, reset_loop=False)
+        keep_walking = keep_walking and self.pilot.episode is not None
+        self.pilot.pause(now, reset_loop=False, preserve_motion=keep_walking)
         self.pilot.clear_route_history('jump completed', reset_loop=False)
         self.pilot.last_position = position
         self.pilot.restore_probe = self.pilot.water_probe = None
-        self.commanded = False
+        self.commanded = keep_walking
         self.smooth_turn.reset()
 
     def jump_motion(self, state, now):
@@ -214,8 +234,15 @@ class Walking:
         facing = state['heading'] if facing is None else facing
         request = None
         grounded = state.get('standing', True) and not airborne and state['ped_state'] in (0, 1)
-        self.pilot.pause(now, reset_loop=False)
+        stable_footing = (grounded and not state.get('in_water') and not state.get('climbing')
+                          and abs(state.get('vertical_speed', 0.)) <= .03)
+        landing_walk = (action.recovery and self.pilot.episode is not None and stable_footing
+                        and self.pilot.course is not None and not self.pilot.water_turn
+                        and abs(angle_delta(self.pilot.course, facing)) <= .25)
+        keep_walking = landing_walk and action.phase == 'grace' and 'forward' in self.keys.held
+        self.pilot.pause(now, reset_loop=False, preserve_motion=keep_walking)
         self.commanded = False
+        landing_complete = False
         if action.phase == 'failed':
             self.finish_jump(state, now)
             return None
@@ -241,7 +268,9 @@ class Walking:
                 return None
             action.phase = 'airborne'
         elif action.phase == 'back':
-            if math.dist(position[:2], action.origin[:2]) >= 1.3 or age >= 4.:
+            blocked = action.reverse_progress.blocked(position, facing + math.pi, now,
+                commanded=stable_footing and 'back' in self.keys.held)
+            if math.dist(position[:2], action.origin[:2]) >= 1.3 or age >= 4. or blocked:
                 action.phase, action.started = 'approach', now
         elif action.phase == 'approach' and (action.normal_jump or age >= .25):
             if grounded:
@@ -269,9 +298,12 @@ class Walking:
             elif age >= 8:
                 self.finish_jump(state, now)
                 return None
-        elif action.phase == 'grace' and age >= JUMP_LANDING_GRACE:
-            self.finish_jump(state, now)
-            return None
+        elif action.phase == 'grace':
+            landing_grace = RECOVERY_JUMP_LANDING_GRACE if action.recovery else JUMP_LANDING_GRACE
+            landing_complete = age >= landing_grace
+            if landing_complete and not action.recovery:
+                self.finish_jump(state, now)
+                return None
         # Hazard checks also apply during jump setup and landing movement.
         reversing = action.phase == 'back'
         bearing = facing + math.pi if reversing else facing
@@ -282,9 +314,16 @@ class Walking:
             self.pilot.avoid_water(position, bearing, now)
             self.keys.release()
             return 'turning away from water'
+        if landing_complete:
+            self.finish_jump(state, now, keep_walking=keep_walking)
+            return None
         if request is not None:
             self.recovery_jump_request = request
         self.keys.set(self.walk_modifier | {'back' if reversing else 'forward'})
+        if landing_walk and action.phase == 'grace' and 'forward' in self.keys.held:
+            heading = self.pilot.course if self.pilot.progress_only else facing
+            self.pilot.walking_speed.motion(position, now, heading, commanded=True,
+                                           wall_following=self.pilot.wall_following)
         if action.normal_jump and action.phase == 'takeoff':
             return 'obstacle recovery: trying a normal jump'
         return {'back': 'obstacle recovery: backing up for jump',
@@ -342,7 +381,9 @@ class Walking:
         self.commanded = False
 
         if action.phase == 'back':
-            if (now - action.started < 3 and math.dist(position[:2], action.origin[:2]) < 2
+            blocked = action.reverse_progress.blocked(position, facing + math.pi, now,
+                                                       commanded='back' in self.keys.held)
+            if (not blocked and now - action.started < 3 and math.dist(position[:2], action.origin[:2]) < 2
                     and self.pilot.water_ahead(position, facing + math.pi, now, dry_footing=True) is not True):
                 self.keys.set(self.walk_modifier | {'back'})
                 return 'obstacle recovery: backing up'
@@ -378,7 +419,7 @@ class Walking:
                     return None
                 if progress - action.checkpoint >= .65:
                     action.checkpoint, action.started = progress, now
-                if now - action.started < 2.5:
+                if now - action.started < 1.5:
                     self.keys.set(self.walk_modifier | {'forward'})
                     return 'obstacle recovery: testing forward progress'
 

@@ -24,6 +24,9 @@ class RecoveryTests(StateTestCase):
                                  Node((0, 1), (0., 20., 0.), (((0, 0), False),))])
         with patch('core.controller.Keys'):
             movement = Walking(graph)
+        movement.keys.held = set()
+        movement.keys.set.side_effect = lambda desired: setattr(movement.keys, 'held', set(desired))
+        movement.keys.release.side_effect = lambda: movement.keys.held.clear()
         movement.terrain = self.terrain
         movement.pilot = WalkingPilot(self.terrain)
         movement.pilot.water_ahead = Mock(return_value=False)
@@ -229,6 +232,31 @@ class RecoveryTests(StateTestCase):
             movement.keys.release.assert_called_once()
             self.state['position']['x'] = 0.
 
+    def test_recovery_backup_exits_early_only_when_reverse_is_blocked(self):
+        for sweep in (False, True):
+            for moving in (False, True):
+                with self.subTest(sweep=sweep, moving=moving):
+                    movement = self.movement()
+                    self.state.update(heading=0., camera_heading=0.)
+                    self.state['position'].update(x=0., y=0., z=0.)
+                    origin = (0., 0., 0.)
+                    if sweep:
+                        action = movement.turn_backoff = RecoverySweep(0., origin, 1)
+                        tick = movement.back_up_and_turn
+                    else:
+                        action = movement.jump_action = JumpAction('back', 0., origin, recovery=True)
+                        tick = movement.jump_motion
+                    tick(self.state, 0.)
+                    self.state['position']['y'] = -.2 if moving else 0.
+                    tick(self.state, .5)
+                    self.assertEqual(action.phase, 'back')
+                    tick(self.state, 1.)
+                    self.assertEqual(action.phase, 'back' if moving else 'turn' if sweep else 'approach')
+                    if moving:
+                        self.state['position']['y'] = -2. if sweep else -1.3
+                        tick(self.state, 1.25)
+                        self.assertEqual(action.phase, 'turn' if sweep else 'approach')
+
     def test_each_recovery_action_retries_walking_before_escalating(self):
         pilot = WalkingPilot(self.terrain)
         pilot.course = pilot.forward_heading = 0.
@@ -389,6 +417,8 @@ class RecoveryTests(StateTestCase):
         self.tick(movement, 1.1)
         self.tick(movement, 1.8)
         self.assertEqual(movement.jump_action.phase, 'grace')
+        self.tick(movement, 2.9)
+        self.assertEqual(movement.jump_action.phase, 'grace')
         self.tick(movement, 4.9)
         self.assertIsNone(movement.jump_action)
         self.assertIs(movement.pilot.episode, episode)
@@ -402,7 +432,12 @@ class RecoveryTests(StateTestCase):
         pilot.course = pilot.forward_heading = 0.
         pilot.recover((0., 0., 0.), 0., 0., 'blocked', can_jump=True)
         movement.jump_action = JumpAction('grace', 0., (0., 0., 0.), recovery=True)
-        for frame in range(31, 81):
+        self.tick(movement, 0.)
+        self.tick(movement, .9)
+        self.assertEqual(movement.jump_action.phase, 'grace')
+        self.tick(movement, 1.)
+        self.assertIsNone(movement.jump_action)
+        for frame in range(11, 23):
             self.tick(movement, frame / 10)
             if pilot.stalls == 2:
                 break

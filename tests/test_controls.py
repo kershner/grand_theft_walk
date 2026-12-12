@@ -346,11 +346,11 @@ class ControllerRespawnTests(StateTestCase):
                      paused=False, cutscene=False, controls_disabled=False, in_vehicle=False,
                      standing=False, in_air=False, in_water=False, interior=0,
                      identity='cj', position=dict(x=10, y=20, z=30), vertical_speed=-.00025)
-        for now in range(120):
+        for now in range(60):
             self.assertIsNone(controller.automatic_respawn(state, now))
-        self.assertEqual(controller.automatic_respawn(state, 120)['reason'], 'Stuck!')
-        controller.last_loop_respawn = 120
-        self.assertIsNone(controller.automatic_respawn(state, 121))
+        self.assertEqual(controller.automatic_respawn(state, 60)['reason'], 'Stuck!')
+        controller.last_loop_respawn = 60
+        self.assertIsNone(controller.automatic_respawn(state, 61))
 
     def test_no_progress_requires_continuous_autonomous_gameplay(self):
         controller = Controller.__new__(Controller)
@@ -367,15 +367,15 @@ class ControllerRespawnTests(StateTestCase):
         for field, value in (('paused', True), ('in_water', True), ('interior', 1),
                              ('identity', 'other'), ('position', dict(x=8, y=0, z=0))):
             controller.no_progress = None
-            for now in range(120):
+            for now in range(60):
                 self.assertIsNone(controller.automatic_respawn(state, now))
-            self.assertIsNone(controller.automatic_respawn(dict(state, **{field: value}), 120), field)
-            self.assertIsNone(controller.automatic_respawn(state, 121), field)
+            self.assertIsNone(controller.automatic_respawn(dict(state, **{field: value}), 60), field)
+            self.assertIsNone(controller.automatic_respawn(state, 61), field)
         controller.movement.manual_turn = 1
-        self.assertIsNone(controller.automatic_respawn(state, 122))
+        self.assertIsNone(controller.automatic_respawn(state, 62))
         self.assertIsNone(controller.no_progress)
         controller.movement.manual_turn = 0
-        self.assertIsNone(controller.automatic_respawn(state, 123))
+        self.assertIsNone(controller.automatic_respawn(state, 63))
         self.assertIsNone(controller.automatic_respawn(state, 300))  # Observation gap.
 
     def test_suspends_healing_autosave_and_input_until_player_respawns(self):
@@ -411,8 +411,8 @@ class ControllerRespawnTests(StateTestCase):
         self.assertIsNone(controller.automatic_respawn(state, 100))
         controller.settings['walking'] = True
         controller.last_loop_respawn = 0
-        self.assertIsNone(controller.automatic_respawn(state, 119))
-        self.assertIsNotNone(controller.automatic_respawn(state, 120))
+        self.assertIsNone(controller.automatic_respawn(state, 59))
+        self.assertIsNotNone(controller.automatic_respawn(state, 60))
 
     def stationary_controller(self):
         controller = Controller.__new__(Controller)
@@ -428,24 +428,24 @@ class ControllerRespawnTests(StateTestCase):
                      identity='player', position=dict(x=0., y=0., z=0.), vertical_speed=0.)
         return controller, state
 
-    def test_standing_player_respawns_at_two_minutes_despite_small_recovery_moves(self):
+    def test_standing_player_starts_vote_at_one_minute_despite_small_recovery_moves(self):
         controller, state = self.stationary_controller()
-        for now in range(120):
+        for now in range(60):
             state['position']['x'] = 2. if now % 20 < 3 else 0.
             state['heading'] = now * .1
             self.assertIsNone(controller.automatic_respawn(state, now))
-        self.assertIsNotNone(controller.automatic_respawn(state, 120))
+        self.assertIsNotNone(controller.automatic_respawn(state, 60))
 
     def test_swimming_recovery_keeps_timer_across_water_entry(self):
         controller, state = self.stationary_controller()
         controller.movement.terrain = SimpleNamespace(can_swim=True)
-        for now in range(120):
+        for now in range(60):
             if now == 20:
                 state.update(in_water=True, standing=False, ped_state=24, vertical_speed=.05)
             state['position']['x'] = 2. if now % 20 < 3 else 0.
             state['heading'] = now * .1
             self.assertIsNone(controller.automatic_respawn(state, now))
-        self.assertEqual(controller.automatic_respawn(state, 120)['reason'], 'Stuck!')
+        self.assertEqual(controller.automatic_respawn(state, 60)['reason'], 'Stuck!')
 
     def test_swimming_away_resets_inactivity_timer(self):
         controller, state = self.stationary_controller()
@@ -460,14 +460,14 @@ class ControllerRespawnTests(StateTestCase):
 
         controller, state = self.stationary_controller()
         controller.movement.pilot = WalkingPilot(SimpleNamespace())
-        for now in range(120):
+        for now in range(60):
             controller.movement.pilot.reset_recovery_cycle()
             self.assertIsNone(controller.automatic_respawn(state, now))
-        self.assertIsNotNone(controller.automatic_respawn(state, 120))
+        self.assertIsNotNone(controller.automatic_respawn(state, 60))
 
     def test_recovery_jumps_preserve_timer_but_respawn_waits_for_safe_landing(self):
         controller, state = self.stationary_controller()
-        for now in range(123):
+        for now in range(63):
             airborne = now % 10 in (0, 1, 2)
             controller.movement.jump_action = object() if airborne else None
             state.update(in_air=airborne, standing=not airborne,
@@ -477,7 +477,7 @@ class ControllerRespawnTests(StateTestCase):
         controller.movement.jump_action = None
         state.update(in_air=False, standing=True, ped_state=1, vertical_speed=0.)
         state['position']['z'] = 0.
-        self.assertIsNotNone(controller.automatic_respawn(state, 123))
+        self.assertIsNotNone(controller.automatic_respawn(state, 63))
 
     def test_sustained_progress_and_different_elevations_prevent_stationary_respawn(self):
         for kind in ('walking', 'slow_walking', 'climbing'):
@@ -547,7 +547,7 @@ class ControllerRespawnTests(StateTestCase):
                 if automatic:
                     controller.movement.pilot.loop_respawn = not stalled
                     if stalled:
-                        controller.no_progress = (-110, 9, (0, 0, 0), None)
+                         controller.no_progress = (-50, 9, (0, 0, 0), None)
                     controller.movement.jump_action = None
                     controller.movement.manual_turn = 0
                     controller.movement.manual_direction = None

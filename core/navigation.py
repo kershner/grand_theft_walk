@@ -174,6 +174,9 @@ class WalkingSpeed:
     """Measure sustained ground speed without counting pauses or large jumps."""
 
     MIN_NORMAL_SPEED = .65
+    STALL_SECONDS = 2.
+    # Preserve the minimum progress rate when the stall window changes.
+    STALL_PROGRESS = .26 * STALL_SECONDS
 
     def __init__(self, *, forward_only=False, detect_sliding=False):
         self.forward_only = forward_only
@@ -284,14 +287,14 @@ class WalkingSpeed:
             self.forward_progress = forward_displacement(self.forward_origin, position, self.heading)
         else:
             progress = distance(position, self.origin) if self.origin is not None else 0.
-        if self.origin is None or progress >= .65:
+        if self.origin is None or progress >= self.STALL_PROGRESS:
             self.origin, self.stalled_for = position, 0.
         else:
             self.stalled_for += dt
         if ((not self.forward_only or self.detect_sliding)
                 and self.observe(position, now, heading, wall_following=wall_following)):
             return 'sliding' if self.sliding else 'slow'
-        if self.stalled_for >= 2.5:
+        if self.stalled_for >= self.STALL_SECONDS:
             self.origin, self.stalled_for = position, 0.
             return 'blocked'
         return None

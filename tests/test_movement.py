@@ -102,19 +102,19 @@ class SlidingTests(unittest.TestCase):
         self.assertEqual(corrections[0], 3.)
         self.assertTrue(all(4 <= b - a <= 4.2 for a, b in zip(corrections, corrections[1:])))
 
-    def test_blocked_movement_triggers_after_two_and_a_half_seconds(self):
+    def test_blocked_movement_triggers_after_two_seconds(self):
         for forward_only in (False, True):
             with self.subTest(forward_only=forward_only):
                 monitor = WalkingSpeed(forward_only=forward_only)
                 point = (0., 0., 0.)
-                for step in range(10):
+                for step in range(8):
                     self.assertIsNone(monitor.motion(point, step / 4, 0., commanded=True))
-                self.assertEqual(monitor.motion(point, 2.5, 0., commanded=True), 'blocked')
+                self.assertEqual(monitor.motion(point, 2., 0., commanded=True), 'blocked')
                 # Progress starts a fresh timer before another recovery attempt.
                 point = (0., 1., 0.)
-                for step in range(11, 21):
+                for step in range(9, 17):
                     self.assertIsNone(monitor.motion(point, step / 4, 0., commanded=True))
-                self.assertEqual(monitor.motion(point, 5.25, 0., commanded=True), 'blocked')
+                self.assertEqual(monitor.motion(point, 4.25, 0., commanded=True), 'blocked')
 
     def test_pause_turn_teleport_and_short_slide_do_not_trigger(self):
         for kind in ('pause', 'turn', 'teleport', 'brief'):
@@ -222,12 +222,12 @@ class ExplorationTests(StateTestCase):
                           standing=True, in_air=False, interior=0, heading=0., camera_heading=0.,
                           position=dict(x=0., y=0., z=0.))
 
-    def test_local_loop_requires_repeated_matching_returns_and_two_minutes(self):
+    def test_local_loop_requires_repeated_matching_returns_and_one_minute(self):
         pilot = WalkingPilot(self.terrain)
-        for when in range(0, 120, 2):
-            pilot.confirm_loop('water', (0., 0., 0.), (when // 2 % 12) * math.pi / 6, when)
+        for when in range(0, 60, 2):
+            pilot.confirm_loop('water', (0., 0., 0.), (when // 2 % 10) * math.pi / 5, when)
             self.assertFalse(pilot.loop_respawn)
-        pilot.confirm_loop('water', (0., 0., 0.), 0., 120)
+        pilot.confirm_loop('water', (0., 0., 0.), 0., 60)
         self.assertTrue(pilot.loop_respawn)
 
     def test_confinement_without_repeated_failures_never_requests_respawn(self):
@@ -240,11 +240,11 @@ class ExplorationTests(StateTestCase):
     def test_progress_resets_local_loop_evidence_even_if_he_returns_later(self):
         pilot = WalkingPilot(self.terrain)
         pilot.course = pilot.forward_heading = 0.
-        for when in range(0, 120, 2):
+        for when in range(0, 60, 2):
             pilot.replan_if_looping((0., 0., 0.), 0., when)
             pilot.confirm_loop('water', (0., 0., 0.), 0., when)
-        pilot.replan_if_looping((61., 0., 0.), 0., 119)
-        pilot.confirm_loop('water', (0., 0., 0.), 0., 120)
+        pilot.replan_if_looping((61., 0., 0.), 0., 59)
+        pilot.confirm_loop('water', (0., 0., 0.), 0., 60)
         self.assertFalse(pilot.loop_respawn)
         self.assertEqual(len(pilot.loop_failures), 1)
 
@@ -257,7 +257,7 @@ class ExplorationTests(StateTestCase):
             course, _, _ = pilot.tick(self.state, frame / 10)
             facing += max(-.1, min(.1, angle_delta(course, facing)))
             if pilot.loop_respawn:
-                self.assertGreaterEqual(frame / 10, 120)
+                self.assertGreaterEqual(frame / 10, 60)
                 break
         self.assertTrue(pilot.loop_respawn)
 
@@ -281,7 +281,7 @@ class ExplorationTests(StateTestCase):
             pilot.replan_if_looping(position, 0., when)
             if when % 2 == 0 and (phase < 20 or 40 <= phase < 60):
                 pilot.confirm_loop('water', position, (phase % 40) * math.pi / 8, when)
-            if when < 120:
+            if when < 60:
                 self.assertFalse(pilot.loop_respawn)
         self.assertTrue(pilot.loop_respawn)
 
@@ -335,16 +335,17 @@ class ExplorationTests(StateTestCase):
 
     def test_route_loop_needs_three_separate_matching_confirmations(self):
         pilot = WalkingPilot(self.terrain)
-        for when in (0, 60):
+        for when in (0, 30):
             pilot.confirm_loop('route', (0., 0., 0.), 0., when)
             self.assertFalse(pilot.loop_respawn)
-        pilot.confirm_loop('route', (0., 0., 0.), 0., 120)
+        pilot.confirm_loop('route', (20., 0., 0.), 0., 45)
+        pilot.confirm_loop('route', (0., 0., 0.), 0., 60)
         self.assertTrue(pilot.loop_respawn)
         for kind in ('position', 'height', 'heading'):
             pilot.reset_loop_confirmation()
-            for when in (0, 60, 120):
+            for when in (0, 30, 60):
                 position = (when if kind == 'position' else 0., 0., when if kind == 'height' else 0.)
-                pilot.confirm_loop('route', position, when / 60 if kind == 'heading' else 0., when)
+                pilot.confirm_loop('route', position, when / 30 if kind == 'heading' else 0., when)
             self.assertFalse(pilot.loop_respawn, kind)
 
     def test_pause_manual_steering_and_teleport_discard_loop_confirmation(self):
@@ -385,6 +386,7 @@ class ExplorationTests(StateTestCase):
         pilot.abandoned_courses.extend(((0., 0., 0.), step * math.pi / 6, pilot.journey_time)
                                        for step in range(-3, 4))
         pilot.repeated_route = Mock(return_value=True)
+        pilot.last_route_change_time = pilot.last_route_change_distance = float('-inf')
         self.assertTrue(pilot.replan_if_looping((0., 0., 0.), 0., 61))
         self.assertTrue(20 <= abs(math.degrees(pilot.course)) <= 40)
 

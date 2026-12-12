@@ -263,7 +263,11 @@ class GTAVTests(StateTestCase):
                     state.update(in_air=True, standing=False)
                     step(3, distance=.4 if clear_on == 1 else 1.6)
                     state.update(in_air=False, standing=True, heading=math.pi, camera_heading=math.pi)
-                    step(18)
+                    for _ in range(12):
+                        step()
+                        if walker.jump_action is None:
+                            break
+                    self.assertIsNone(walker.jump_action)
                     self.assertEqual(walker.pilot.attempts, 1 if clear_on == 1 else 0)
                     self.assertEqual(keys.return_value.set.call_args.args[0], {"forward"})
                     keys.return_value.turn.assert_not_called()
