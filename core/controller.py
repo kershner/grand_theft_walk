@@ -92,6 +92,7 @@ class Walking:
         self.navigator = ExploreNavigator(graph, memory_path=exploration_path)
         self.navigation_error = navigation_error
         self.smooth_turn = SmoothTurn(speed=80 * turn_multiplier, acceleration=120 * turn_multiplier)
+        self.sweep_turn = SmoothTurn(speed=128 * turn_multiplier, acceleration=320 * turn_multiplier)
         self.turn_multiplier = turn_multiplier
         self.seconds_per_step = seconds_per_step
         self.turn_alignment = turn_alignment
@@ -146,6 +147,7 @@ class Walking:
         self.aligning = self.commanded = False
         self.paused_at = None
         self.smooth_turn.reset()
+        self.sweep_turn.reset()
 
     def backing_up(self, now):
         return ((self.manual_direction == 'back' and now < self.manual_until)
@@ -362,6 +364,7 @@ class Walking:
         self.turn_backoff = None
         self.aligning = self.commanded = False
         self.smooth_turn.reset()
+        self.sweep_turn.reset()
         self.keys.release()
 
     def back_up_and_turn(self, state, now):
@@ -396,11 +399,11 @@ class Walking:
                     self.pilot.course = facing
                     self.finish_sweep()
                     return None
-                turn = self.smooth_turn.step(-error * 160 * self.turn_multiplier, now)
+                turn = self.sweep_turn.step(-error * 256 * self.turn_multiplier, now)
                 if turn:
                     self.keys.turn(turn)
                 return 'obstacle recovery: turning to check the next heading'
-            self.smooth_turn.reset()
+            self.sweep_turn.reset()
             action.phase, action.started, action.origin = 'forward', now, position
             action.checkpoint = 0.
 
