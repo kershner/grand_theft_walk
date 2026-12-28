@@ -611,32 +611,63 @@ static void __attribute__((thiscall)) copy_first_person(float *destination, cons
     GTWIVCamera.active = 1;
 }
 
-static void position_eye(float eye[3], float heading)
+static float eye_clearance(const float eye[3], const float direction[3],
+                           float distance, float margin)
 {
     /* CWorld::ProcessLineOfSight in the pinned Complete Edition build.
        Run on the script tick because the engine uses shared collision scratch space. */
     typedef uint32_t (__cdecl *Trace)(float *, float *, void *, void *,
                                      uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
     Trace trace = (Trace)(game + PROCESS_LINE_OF_SIGHT);
-    const float face_clearance = .43f, wall_clearance = .25f;
-    const float reach = face_clearance + wall_clearance;
-    float yaw = heading * .01745329252f;
-    float x = -sinf(yaw), y = cosf(yaw);
+    float reach = distance + margin;
     _Alignas(16) float start[4] = {eye[0], eye[1], eye[2], 0};
-    _Alignas(16) float end[4] = {eye[0] + x * reach, eye[1] + y * reach, eye[2], 0};
+    _Alignas(16) float end[4] = {eye[0] + direction[0] * reach, eye[1] + direction[1] * reach,
+                                 eye[2] + direction[2] * reach, 0};
     _Alignas(16) struct {
         uint32_t header[4];
         float point[3];
         uint32_t trailing[14];
     } hit = {0};
-    float offset = face_clearance;
     /* Static collision, buildings and objects. Exclude player collision. */
     if (trace(start, end, NULL, &hit, 2 | 4 | 128, 1, 0, 2, 4)) {
-        float distance = (hit.point[0] - eye[0]) * x + (hit.point[1] - eye[1]) * y;
-        offset = isfinite(distance) ? fmaxf(0, fminf(offset, distance - wall_clearance)) : 0;
+        float contact = 0;
+        for (int i = 0; i < 3; i++)
+            contact += (hit.point[i] - eye[i]) * direction[i];
+        return isfinite(contact) ? fmaxf(0, fminf(distance, contact - margin)) : 0;
     }
-    eye[0] += x * offset;
-    eye[1] += y * offset;
+    return distance;
+}
+
+static void position_eye(float eye[3], float heading)
+{
+    const float head_clearance = .38f;
+    float yaw = heading * .01745329252f;
+    float forward[3] = {-sinf(yaw), cosf(yaw), 0};
+    float offset = eye_clearance(eye, forward, .43f, .25f);
+    eye[0] += forward[0] * offset;
+    eye[1] += forward[1] * offset;
+    if (offset >= head_clearance)
+        return;
+
+    /* A wall can push the eye back inside the head. Recover the missing
+       clearance above the head, or to its side under a low ceiling. */
+    float extra = sqrtf(head_clearance * head_clearance - offset * offset);
+    const float up[3] = {0, 0, 1};
+    float rise = eye_clearance(eye, up, extra, .18f);
+    eye[2] += rise;
+    if (rise < extra) {
+        float sideways = sqrtf(fmaxf(0, extra * extra - rise * rise));
+        float right[3] = {forward[1], -forward[0], 0};
+        float left[3] = {-right[0], -right[1], 0};
+        float shift = eye_clearance(eye, right, sideways, .25f);
+        if (shift < sideways) {
+            float other = eye_clearance(eye, left, sideways, .25f);
+            if (other > shift)
+                shift = -other;
+        }
+        eye[0] += right[0] * shift;
+        eye[1] += right[1] * shift;
+    }
 }
 
 static void update_camera(const World *world, uintptr_t ped)

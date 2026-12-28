@@ -512,6 +512,7 @@ class ControllerRespawnTests(StateTestCase):
             backend.CAPABILITIES = sa.CAPABILITIES
             backend.WALK_KEYS = None
             backend.TURN_MULTIPLIER = 1
+            backend.RECOVERY_TUNING = {}
             backend.MISSION_DEFAULTS = None
             backend.RuntimeChanges.return_value.restore.return_value = []
             game = backend.Game.return_value

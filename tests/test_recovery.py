@@ -8,6 +8,7 @@ from core.controller import JumpAction, RecoverySweep, Walking
 from core.files import NavigationHistory
 from core.navigation import Node, PedestrianGraph, RecoveryEpisode, angle_delta
 from core.terrain import TerrainProbe, WalkingPilot
+from games.gta_iv.game import RECOVERY_TUNING as GTA_IV_RECOVERY_TUNING
 from games.gta_v.game import TURN_ALIGNMENT as GTA_V_TURN_ALIGNMENT
 
 
@@ -19,11 +20,11 @@ class RecoveryTests(StateTestCase):
 
     setUp = movement_tests.ExplorationTests.setUp
 
-    def movement(self):
+    def movement(self, **recovery_tuning):
         graph = PedestrianGraph([Node((0, 0), (0., 0., 0.), (((0, 1), False),)),
                                  Node((0, 1), (0., 20., 0.), (((0, 0), False),))])
         with patch('core.controller.Keys'):
-            movement = Walking(graph)
+            movement = Walking(graph, **recovery_tuning)
         movement.keys.held = set()
         movement.keys.set.side_effect = lambda desired: setattr(movement.keys, 'held', set(desired))
         movement.keys.release.side_effect = lambda: movement.keys.held.clear()
@@ -309,6 +310,31 @@ class RecoveryTests(StateTestCase):
                         self.state['position']['y'] = -2. if sweep else -1.3
                         tick(self.state, 1.25)
                         self.assertEqual(action.phase, 'turn' if sweep else 'approach')
+
+    def test_gta_iv_high_jump_backs_up_past_the_shared_distance(self):
+        movement = self.movement(**GTA_IV_RECOVERY_TUNING)
+        action = movement.jump_action = JumpAction('back', 0., (0., 0., 0.), recovery=True)
+        self.state.update(heading=0., camera_heading=0.)
+        movement.jump_motion(self.state, 0.)
+        self.state['position']['y'] = -1.5
+        movement.jump_motion(self.state, .5)
+        self.assertEqual(action.phase, 'back')
+        self.state['position']['y'] = -2.5
+        movement.jump_motion(self.state, 1.)
+        self.assertEqual(action.phase, 'approach')
+
+    def test_gta_iv_sweep_moves_on_sooner_when_forward_progress_stops(self):
+        movement = self.movement(**GTA_IV_RECOVERY_TUNING)
+        self.state.update(heading=0., camera_heading=0.)
+        movement.pilot.course = 0.
+        action = movement.turn_backoff = RecoverySweep(0., (0., 0., 0.), 1, phase='forward', headings=1)
+        movement.back_up_and_turn(self.state, 0.)
+        self.state['position']['y'] = .3
+        movement.back_up_and_turn(self.state, .5)
+        movement.back_up_and_turn(self.state, .8)
+        self.assertEqual(action.phase, 'forward')
+        movement.back_up_and_turn(self.state, 1.25)
+        self.assertEqual((action.phase, action.headings), ('turn', 2))
 
     def test_each_recovery_action_retries_walking_before_escalating(self):
         pilot = WalkingPilot(self.terrain)

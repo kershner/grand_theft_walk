@@ -85,14 +85,20 @@ class Walking:
 
     def __init__(self, graph=None, navigation_error=None, focused=None, bindings=None,
                  turn_multiplier=1, exploration_path=None, seconds_per_step=SECONDS_PER_STEP,
-                 turn_alignment=(.65, 1.), *, manual_turn_multiplier=None):
+                 turn_alignment=(.65, 1.), *, manual_turn_multiplier=None,
+                 jump_backup_distance=1.3, sweep_probe_seconds=1.5, sweep_probe_progress=.65,
+                 sweep_acceleration=320):
         bindings = bindings if bindings is not None else {"forward": "w", "back": "s", "walk": "f2"}
         self.keys = Keys(bindings, focused=focused)
         self.walk_modifier = {"walk"} if "walk" in bindings else set()
         self.navigator = ExploreNavigator(graph, memory_path=exploration_path)
         self.navigation_error = navigation_error
         self.smooth_turn = SmoothTurn(speed=80 * turn_multiplier, acceleration=120 * turn_multiplier)
-        self.sweep_turn = SmoothTurn(speed=128 * turn_multiplier, acceleration=320 * turn_multiplier)
+        self.sweep_turn = SmoothTurn(speed=128 * turn_multiplier,
+                                     acceleration=sweep_acceleration * turn_multiplier)
+        self.jump_backup_distance = jump_backup_distance
+        self.sweep_probe_seconds = sweep_probe_seconds
+        self.sweep_probe_progress = sweep_probe_progress
         self.turn_multiplier = turn_multiplier
         self.manual_turn_multiplier = turn_multiplier if manual_turn_multiplier is None else manual_turn_multiplier
         self.seconds_per_step = seconds_per_step
@@ -275,7 +281,8 @@ class Walking:
         elif action.phase == 'back':
             blocked = action.reverse_progress.blocked(position, facing + math.pi, now,
                 commanded=stable_footing and 'back' in self.keys.held)
-            if math.dist(position[:2], action.origin[:2]) >= 1.3 or age >= 4. or blocked:
+            if (math.dist(position[:2], action.origin[:2]) >= self.jump_backup_distance
+                    or age >= 4. or blocked):
                 action.phase, action.started = 'approach', now
         elif action.phase == 'approach' and (action.normal_jump or age >= .25):
             if grounded:
@@ -435,9 +442,9 @@ class Walking:
                     self.pilot.complete_recovery(position)
                     self.finish_sweep()
                     return None
-                if progress - action.checkpoint >= .65:
+                if progress - action.checkpoint >= self.sweep_probe_progress:
                     action.checkpoint, action.started = progress, now
-                if now - action.started < 1.5:
+                if now - action.started < self.sweep_probe_seconds:
                     self.keys.set(self.walk_modifier | {'forward'})
                     if self.pilot.progress_only:
                         # Counter camera recentering toward the obstacle while
@@ -620,7 +627,8 @@ class Controller:
                                 manual_turn_multiplier=getattr(backend, "MANUAL_TURN_MULTIPLIER", None),
                                 exploration_path=self.state_dir / "exploration",
                                 seconds_per_step=getattr(backend, "SECONDS_PER_STEP", SECONDS_PER_STEP),
-                                turn_alignment=getattr(backend, "TURN_ALIGNMENT", (.65, 1.)))
+                                turn_alignment=getattr(backend, "TURN_ALIGNMENT", (.65, 1.)),
+                                **getattr(backend, "RECOVERY_TUNING", {}))
         terrain_factory = getattr(backend, "make_terrain", None)
         if terrain_factory is None:
             sensor = NativeTerrain(mem)
