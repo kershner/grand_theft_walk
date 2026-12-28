@@ -318,8 +318,10 @@ CAMERA_NEAR_CLIP_INSTRUCTION = 0x3F81
 CAMERA_NEAR_CLIP_PREFIX = b"\xc7\x80\x80\x00\x00\x00"
 CAMERA_NEAR_CLIP = struct.pack("<f", 0.5)
 PED_ZOOM_INDICATOR = CAMERA + 0x160
-CAMERA_ANCHOR = CameraAnchor(0x3D58, 0x25E0, 0x460B0, PLAYER_INFO,
-                            0x314, 0x154, 0x224, 0x22C, 0x80, 0x885AF8)
+# Keep look pitch when the provider switches back from an animation.
+CAMERA_ANCHOR = CameraAnchor(0x3D58, 0x25E0, 0x46150, PLAYER_INFO,
+                            0x314, 0x154, 0x224, 0x22C, 0x80, 0x885AF8, 0x355A6C, 0x355A70,
+                            pitch_reset=0x3B28, legacy_cave=0x460B0)
 
 
 def fix_camera_near_clip(memory, module):

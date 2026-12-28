@@ -15,9 +15,10 @@ GAME_ID = 4
 CAPABILITIES = Capabilities(protection=True, peaceful=True, first_person=True, view=True, jump=True,
                             autosave=True, respawn=True)
 PROTECT_IN_WATER = True
-WALK_KEYS = {"forward": "w", "back": "s"}
+WALK_KEYS = {"forward": "w", "back": "s", "recovery_approach": "recovery_approach"}
 TURN_MULTIPLIER = 2.5
 TURN_ALIGNMENT = (.14, .23)
+RECOVERY_TUNING = {"first_person_sweep_offsets": (math.pi / 6, math.pi / 3, -math.pi / 6, -math.pi / 3)}
 SECONDS_PER_STEP = 1.5
 LOOK_MULTIPLIER = 3
 BRIDGE_PROTOCOL = 6

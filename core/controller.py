@@ -78,6 +78,8 @@ class RecoverySweep:
     headings: int = 0
     checkpoint: float = 0.
     reverse_progress: ReverseProgress = field(default_factory=ReverseProgress)
+    origin_heading: float = None
+    turn_side: int = 0
 
 
 class Walking:
@@ -87,7 +89,8 @@ class Walking:
                  turn_multiplier=1, exploration_path=None, seconds_per_step=SECONDS_PER_STEP,
                  turn_alignment=(.65, 1.), *, manual_turn_multiplier=None,
                  jump_backup_distance=1.3, sweep_probe_seconds=1.5, sweep_probe_progress=.65,
-                 sweep_acceleration=320):
+                 sweep_acceleration=320, sweep_attempt=RECOVERY_STEPS, sweep_headings=SWEEP_HEADINGS,
+                 first_person_sweep_offsets=()):
         bindings = bindings if bindings is not None else {"forward": "w", "back": "s", "walk": "f2"}
         self.keys = Keys(bindings, focused=focused)
         self.walk_modifier = {"walk"} if "walk" in bindings else set()
@@ -99,6 +102,9 @@ class Walking:
         self.jump_backup_distance = jump_backup_distance
         self.sweep_probe_seconds = sweep_probe_seconds
         self.sweep_probe_progress = sweep_probe_progress
+        self.sweep_attempt = sweep_attempt
+        self.sweep_headings = sweep_headings
+        self.first_person_sweep_offsets = first_person_sweep_offsets
         self.turn_multiplier = turn_multiplier
         self.manual_turn_multiplier = turn_multiplier if manual_turn_multiplier is None else manual_turn_multiplier
         self.seconds_per_step = seconds_per_step
@@ -331,7 +337,11 @@ class Walking:
             return None
         if request is not None:
             self.recovery_jump_request = request
-        self.keys.set(self.walk_modifier | {'back' if reversing else 'forward'})
+        movement = self.walk_modifier | {'back' if reversing else 'forward'}
+        if (action.recovery and not action.normal_jump and action.phase in ('back', 'approach', 'takeoff')
+                and 'recovery_approach' in self.keys.bindings):
+            movement.add('recovery_approach')
+        self.keys.set(movement)
         if landing_walk and action.phase == 'grace' and 'forward' in self.keys.held:
             heading = self.pilot.course if self.pilot.progress_only else facing
             self.pilot.walking_speed.motion(position, now, heading, commanded=True,
@@ -388,6 +398,10 @@ class Walking:
         facing = state.get('camera_heading')
         facing = state['heading'] if facing is None else facing
         self.pilot.observed_facing = facing
+        offsets = self.first_person_sweep_offsets if state.get('camera_mode') == 4 else ()
+        if offsets and action.origin_heading is None:
+            action.origin_heading = facing
+        turn_side = (action.turn_side or action.side) if offsets else action.side
         if self.terrain.sensor is not None:
             self.terrain.sensor.pump(now)
         self.pilot.pause(now, reset_loop=False)
@@ -398,30 +412,33 @@ class Walking:
                                                        commanded='back' in self.keys.held)
             if (not blocked and now - action.started < 3 and math.dist(position[:2], action.origin[:2]) < 2
                     and self.pilot.water_ahead(position, facing + math.pi, now, dry_footing=True) is not True):
-                self.keys.set(self.walk_modifier | {'back'})
+                movement = self.walk_modifier | {'back'}
+                if offsets and 'recovery_approach' in self.keys.bindings:
+                    movement.add('recovery_approach')
+                self.keys.set(movement)
                 return 'obstacle recovery: backing up'
             self.pilot.course = facing
 
         if action.phase == 'turn':
             error = angle_delta(self.pilot.course, facing)
-            remaining = error * action.side
+            remaining = error * turn_side
             turn_margin = .035 if self.pilot.progress_only else .1
             if remaining > turn_margin:
                 if now - action.started >= 6:
                     self.pilot.course = facing
                     self.finish_sweep()
                     return None
-                turn = self.sweep_turn.step(-error * 256 * self.turn_multiplier, now)
+                turn = self.sweep_turn.step(-error * (96 if offsets else 256) * self.turn_multiplier, now)
                 if turn:
                     self.keys.turn(turn)
-                if (self.pilot.progress_only and remaining < .20
+                if (not offsets and self.pilot.progress_only and remaining < .20
                         and self.pilot.water_ahead(position, facing, now, dry_footing=True) is not True):
                     self.keys.set(self.walk_modifier | {'forward'})
                     return 'obstacle recovery: walking into the new heading'
                 self.keys.release()
                 return 'obstacle recovery: turning to check the next heading'
             self.sweep_turn.reset()
-            if self.pilot.progress_only:
+            if self.pilot.progress_only and not offsets:
                 # Analog camera input can carry past the target. Probe the
                 # heading we reached before deciding whether to turn again.
                 self.pilot.course = facing
@@ -450,25 +467,29 @@ class Walking:
                         # Counter camera recentering toward the obstacle while
                         # probing. Never steer back against the sweep direction.
                         error = angle_delta(self.pilot.course, facing)
-                        if error * action.side > .035:
-                            turn = self.sweep_turn.step(-error * 420 * self.turn_multiplier, now)
+                        if (abs(error) if offsets else error * turn_side) > .035:
+                            turn = self.sweep_turn.step(-error * (96 if offsets else 420) * self.turn_multiplier, now)
                             if turn:
                                 self.keys.turn(turn)
                         else:
                             self.sweep_turn.reset()
                     return 'obstacle recovery: testing forward progress'
 
-        if action.headings >= SWEEP_HEADINGS:
+        if action.headings >= (len(offsets) if offsets else self.sweep_headings):
             self.pilot.course = facing
             if wet:
                 self.pilot.avoid_water(position, facing, now)
             self.finish_sweep()
             return None
-        action.headings += 1
         self.sweep_turn.reset()
         action.phase, action.started = 'turn', now
-        sweep_heading = facing if self.pilot.progress_only else self.pilot.course
-        self.pilot.course = sweep_heading + action.side * math.tau / SWEEP_HEADINGS
+        if offsets:
+            self.pilot.course = action.origin_heading + action.side * offsets[action.headings]
+            action.turn_side = 1 if angle_delta(self.pilot.course, facing) >= 0 else -1
+        else:
+            sweep_heading = facing if self.pilot.progress_only else self.pilot.course
+            self.pilot.course = sweep_heading + action.side * math.tau / self.sweep_headings
+        action.headings += 1
         self.keys.release()
         return 'obstacle recovery: turning to check the next heading'
 
@@ -507,7 +528,8 @@ class Walking:
             self.keys.release()
             return 'waiting for terrain sensor; walking paused' if enabled else 'stopped'
         if self.pilot is None or self.pilot.terrain is not self.terrain:
-            self.pilot = WalkingPilot(self.terrain, history=self.navigation_history)
+            self.pilot = WalkingPilot(self.terrain, history=self.navigation_history,
+                                      sweep_attempt=self.sweep_attempt)
         position = tuple(state['position'][a] for a in ('x', 'y', 'z'))
         facing = state.get('camera_heading')
         facing = state['heading'] if facing is None else facing
@@ -564,7 +586,7 @@ class Walking:
         if progress_only and self.pilot.turns > previous_turns:
             self.aligning = True
             self.smooth_turn.reset()
-        if (stalled and self.pilot.attempts == RECOVERY_STEPS and not self.pilot.water_turn
+        if (stalled and self.pilot.attempts == self.pilot.sweep_attempt and not self.pilot.water_turn
                 and not in_water and not state.get('in_air') and state.get('standing', True)):
             self.recoveries = self.pilot.stalls
             self.navigator.break_connection()

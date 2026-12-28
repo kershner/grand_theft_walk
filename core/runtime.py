@@ -1,11 +1,14 @@
 """SQLite control requests, controller reports, and bounded logging."""
 
-import sqlite3
+import ctypes
 import logging
 import math
+import sqlite3
+import sys
 import threading
 import time
 import uuid
+from ctypes import wintypes
 from pathlib import Path
 
 from concurrent_log_handler import ConcurrentRotatingFileHandler
@@ -213,6 +216,22 @@ class WalkerControl:
             },
         )
         return f"Vote submitted: {choice}. Your latest vote counts."
+
+
+def disable_console_quick_edit():
+    """Keep Windows console selection from blocking synchronous log writes."""
+    if sys.platform != "win32":
+        return
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetStdHandle.argtypes = (wintypes.DWORD,)
+    kernel.GetStdHandle.restype = wintypes.HANDLE
+    kernel.GetConsoleMode.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel.SetConsoleMode.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    console_input = kernel.GetStdHandle(-10)  # STD_INPUT_HANDLE
+    mode = wintypes.DWORD()
+    quick_edit, extended_flags = 0x0040, 0x0080
+    if kernel.GetConsoleMode(console_input, ctypes.byref(mode)) and mode.value & quick_edit:
+        kernel.SetConsoleMode(console_input, (mode.value | extended_flags) & ~quick_edit)
 
 
 def configure_logging(log_dir=DEFAULT_STATE_DIR, log_name="san_andreas"):

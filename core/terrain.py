@@ -279,8 +279,9 @@ class WalkingPilot:
     With no sensor, forward progress alone guides obstacle recovery.
     """
 
-    def __init__(self, terrain, *, history=None):
+    def __init__(self, terrain, *, history=None, sweep_attempt=RECOVERY_STEPS):
         self.terrain = terrain
+        self.sweep_attempt = sweep_attempt
         self.progress_only = getattr(terrain, 'progress_only', False) is True
         self.history = history
         self.history_session = None
@@ -962,7 +963,7 @@ class WalkingPilot:
         self.phase = 'detouring'
         if sliding or abs(angle_delta(self.course, self.forward_heading)) < .35:
             self.blocked_forward_position = position
-        self.request_jump = event == 'blocked' and can_jump and episode.attempts < RECOVERY_STEPS
+        self.request_jump = event == 'blocked' and can_jump and episode.attempts != self.sweep_attempt
         if not self.request_jump:
             travel_heading = self.walking_speed.travel_heading if sliding else None
             if travel_heading is not None:
@@ -971,7 +972,7 @@ class WalkingPilot:
             else:
                 if episode.side is None:
                     episode.side = random.choice((-1, 1))
-                elif event == 'blocked' and episode.attempts == RECOVERY_STEPS:
+                elif event == 'blocked' and episode.attempts == self.sweep_attempt:
                     # Fall back to turning in place when the controller cannot sweep on foot.
                     episode.side = -episode.side
                 self.course = facing + episode.side * short_recovery_angle()

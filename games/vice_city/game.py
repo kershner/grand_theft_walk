@@ -523,8 +523,12 @@ PED_ZOOM_INDICATOR = 0x7E4688 + 0x164
 CONTROL_METHOD = MENU + 0x5B
 MOUSE_THIRD_PERSON = 0xA10B4C
 ACTIVE = 0x1D2EA6
-CAMERA_ANCHOR = CameraAnchor(0x8B63, 0x4EB0, 0x23C50, PLAYER_INFO,
-                            0x3AC, 0x14C, 0x244, 0x24C, 0x78, 0x974B2C, 0xA10AFB)
+# All calls that apply a first-person matrix to the game camera.
+CAMERA_ANCHOR = CameraAnchor(0x8A79, 0x5080, 0x23CF0, PLAYER_INFO,
+                            0x3AC, 0x14C, 0x244, 0x24C, 0x78, 0x974B2C, 0x1D2F58, 0x1D2F60,
+                            player_index=0xA10AFB,
+                            matrix_calls=(0x6B6D, 0x8A79, 0x8A8C, 0x8A9F, 0x8C3D),
+                            swapped_axes_mode=0x1D2EA4)
 
 
 def initialize_camera_near_clip(memory, module):

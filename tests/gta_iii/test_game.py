@@ -179,13 +179,20 @@ class CameraBindingTests(unittest.TestCase):
         base = module["base"]
         call = base + anchor.call
         mem.write(call, bytes.fromhex("e8 83 e8 ff ff"))
+        reset = base + anchor.pitch_reset
+        mem.write(reset, anchor.reset_instruction(base))
         mem.write(base + anchor.cave, bytes(len(anchor.code(base))))
         anchor.install(mem, module)
         self.assertEqual(mem.read(base + anchor.cave, len(anchor.code(base))), anchor.code(base))
         self.assertEqual(call + 5 + mem.unpack(call + 1, "i")[0], base + anchor.cave)
+        self.assertEqual(mem.read(reset, 10), b"\x90" * 10)
         with patch.object(mem, "write_code") as write:
             anchor.install(mem, module)
             write.assert_not_called()
+        legacy = b"\xe8" + struct.pack("<i", anchor.legacy_cave - anchor.call - 5)
+        mem.write(call, legacy)
+        anchor.install(mem, module)
+        self.assertEqual(call + 5 + mem.unpack(call + 1, "i")[0], base + anchor.cave)
         mem.write(base + anchor.cave, b"\xcc")
         with self.assertRaisesRegex(RuntimeError, "anchor instruction or padding"):
             anchor.install(mem, module)

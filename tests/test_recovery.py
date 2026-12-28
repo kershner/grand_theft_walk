@@ -9,6 +9,7 @@ from core.files import NavigationHistory
 from core.navigation import Node, PedestrianGraph, RecoveryEpisode, angle_delta
 from core.terrain import TerrainProbe, WalkingPilot
 from games.gta_iv.game import RECOVERY_TUNING as GTA_IV_RECOVERY_TUNING
+from games.gta_v.game import RECOVERY_TUNING as GTA_V_RECOVERY_TUNING
 from games.gta_v.game import TURN_ALIGNMENT as GTA_V_TURN_ALIGNMENT
 
 
@@ -29,7 +30,7 @@ class RecoveryTests(StateTestCase):
         movement.keys.set.side_effect = lambda desired: setattr(movement.keys, 'held', set(desired))
         movement.keys.release.side_effect = lambda: movement.keys.held.clear()
         movement.terrain = self.terrain
-        movement.pilot = WalkingPilot(self.terrain)
+        movement.pilot = WalkingPilot(self.terrain, sweep_attempt=movement.sweep_attempt)
         movement.pilot.water_ahead = Mock(return_value=False)
         return movement
 
@@ -170,7 +171,12 @@ class RecoveryTests(StateTestCase):
         self.state['heading'] = self.state['camera_heading'] = 0.
 
     def test_stationary_alignment_repeats_normal_jump_high_jump_and_sweep(self):
-        movement = self.movement()
+        self.assert_stationary_recovery_sequence(self.movement(), sweep_attempt=3)
+
+    def test_gta_iv_stationary_alignment_sweeps_before_high_jump(self):
+        self.assert_stationary_recovery_sequence(self.movement(**GTA_IV_RECOVERY_TUNING), sweep_attempt=2)
+
+    def assert_stationary_recovery_sequence(self, movement, sweep_attempt):
         jump_requests = set()
         movement.jump_supported = True
         pilot = movement.pilot
@@ -187,12 +193,12 @@ class RecoveryTests(StateTestCase):
                 if pilot.attempts == 1:
                     self.assertEqual(movement.jump_action.phase, 'takeoff')
                     self.assertTrue(movement.jump_action.normal_jump)
-                elif pilot.attempts == 2:
+                elif pilot.attempts != sweep_attempt:
                     self.assertEqual(movement.jump_action.phase, 'back')
                     self.assertFalse(movement.jump_action.normal_jump)
                     self.assertIsNone(movement.turn_backoff)
             if movement.turn_backoff is not None:
-                self.assertEqual(pilot.attempts, 3)
+                self.assertEqual(pilot.attempts, sweep_attempt)
                 self.assertIsNone(movement.jump_action)
                 if movement.backing_up(frame / 10):
                     backed_up = True
@@ -254,6 +260,27 @@ class RecoveryTests(StateTestCase):
         self.assertIsNone(movement.turn_backoff)
         self.assertEqual(movement.pilot.course, 1.1)
         movement.keys.turn.assert_not_called()
+
+    def test_gta_v_first_person_sweep_keeps_targets_relative_to_original_course(self):
+        movement = self.movement(**GTA_V_RECOVERY_TUNING)
+        movement.pilot.progress_only = True
+        origin = math.radians(170)
+        self.state.update(camera_mode=4, camera_heading=origin)
+        movement.turn_backoff = RecoverySweep(0., (0., 0., 0.), 1)
+        movement.back_up_and_turn(self.state, 3.)
+
+        now = 3.
+        for degrees in (30, 60, -30, -60):
+            self.assertAlmostEqual(angle_delta(movement.pilot.course, origin), math.radians(degrees))
+            action = movement.turn_backoff
+            reached = movement.pilot.course + action.turn_side * math.radians(5)
+            self.state['camera_heading'] = angle_delta(reached, 0.)
+            now += .2
+            movement.back_up_and_turn(self.state, now)
+            self.assertEqual(action.phase, 'forward')
+            now += movement.sweep_probe_seconds + .1
+            movement.back_up_and_turn(self.state, now)
+        self.assertIsNone(movement.turn_backoff)
 
     def test_camera_only_sweep_counters_recentering_without_releasing_forward(self):
         for side in (-1, 1):
@@ -335,6 +362,7 @@ class RecoveryTests(StateTestCase):
         self.assertEqual(action.phase, 'forward')
         movement.back_up_and_turn(self.state, 1.25)
         self.assertEqual((action.phase, action.headings), ('turn', 2))
+        self.assertAlmostEqual(movement.pilot.course, math.pi / 4)
 
     def test_each_recovery_action_retries_walking_before_escalating(self):
         pilot = WalkingPilot(self.terrain)

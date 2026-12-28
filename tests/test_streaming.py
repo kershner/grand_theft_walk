@@ -14,6 +14,24 @@ from streaming.obs import poster_message
 
 
 class ReadinessTests(StateTestCase):
+    def test_recovery_replaces_obs_socket_after_failed_request(self):
+        schedule = Mock(data={'game': 'gta_v', 'next_start_at': 100})
+        obs = OBS({})
+        stale_client, fresh_client = Mock(), Mock()
+        obs.client = stale_client
+        obs.show_poster = Mock(side_effect=[AttributeError('wrong OBS reply'), None])
+        obs.start_stream = Mock()
+
+        with patch.object(launcher.obsws_python, 'ReqClient', return_value=fresh_client):
+            launcher.recover_session(schedule, Mock(), obs, 'OBS reply mismatch', 90)
+            self.assertIsNone(obs.client)
+            launcher.recover_session(schedule, Mock(), obs, 'Reconnect OBS', 95)
+
+        stale_client.disconnect.assert_called_once()
+        fresh_client.get_version.assert_called_once()
+        self.assertIs(obs.client, fresh_client)
+        obs.start_stream.assert_called_once()
+
     def test_empty_capture_cannot_start_gameplay(self):
         obs = OBS({'scenes': {'san_andreas': 'SA'}})
         obs.client = Mock()

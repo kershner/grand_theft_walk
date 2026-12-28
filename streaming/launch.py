@@ -17,7 +17,7 @@ import psutil
 
 from core.config import BroadcastSchedule, load_parameters, select_game, twitch_settings
 from core.files import StateStore, write_state, read_state, state_exists, delete_state
-from core.runtime import WalkerControl, chat_ready, configure_logging
+from core.runtime import WalkerControl, chat_ready, configure_logging, disable_console_quick_edit
 from games import ACTIVE_GAMES, CLASSIC_GAMES, GAMES, ROOT, get_game
 from streaming.obs import POSTER_FADE_SECONDS, POSTER_MUSIC_FADE_FILTER, configure_backgrounds, poster_scene, poster_message
 
@@ -37,6 +37,7 @@ def show_console():
                 handler.setStream(sys.stderr)
         window = kernel.GetConsoleWindow()
     if window:
+        disable_console_quick_edit()
         kernel.SetConsoleTitleW('Grand Theft Walk')
         ctypes.windll.user32.ShowWindow(ctypes.c_void_p(window), 9)
         ctypes.windll.user32.SetForegroundWindow(ctypes.c_void_p(window))
@@ -263,9 +264,13 @@ def recover_session(schedule, games, obs, reason, now):
         return
     if obs is not None:
         try:
+            if obs.client is None:
+                obs.connect()
             obs.show_poster(schedule.data['game'], 'starting', schedule.data['next_start_at'])
             obs.start_stream()
         except Exception:
+            # A timed-out request can leave an unread reply on this socket.
+            obs.disconnect()
             logger.error('Waiting for OBS to reconnect; session time is preserved.')
 
 
@@ -584,6 +589,13 @@ class OBS:
             except FileNotFoundError:
                 pass
 
+    def connect(self):
+        settings = self.settings
+        self.client = obsws_python.ReqClient(
+            host=settings.get("host", "127.0.0.1"), port=settings.get("port", 4455),
+            password=settings.get("password", ""), timeout=5)
+        self.client.get_version()
+
     def prepare(self, game):
         settings = self.settings
         executable = Path(settings.get("executable", "C:/Program Files/obs-studio/bin/64bit/obs64.exe"))
@@ -604,10 +616,7 @@ class OBS:
         deadline = time.monotonic() + float(settings.get("connect_timeout", 60))
         while True:
             try:
-                self.client = obsws_python.ReqClient(
-                    host=settings.get("host", "127.0.0.1"), port=settings.get("port", 4455),
-                    password=settings.get("password", ""), timeout=5)
-                self.client.get_version()
+                self.connect()
                 break
             except Exception:
                 self.disconnect()

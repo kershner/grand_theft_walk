@@ -510,7 +510,8 @@ MODULE = "GTW.BackgroundInput.asi"
 WINDOW_CONFIG = "scripts/III.VC.SA.WindowedMode.cfg"
 
 
-BUTTONS = {"forward": 1, "back": 2, "jump": 4, "drop": 8, "walk": 16, "recovery_jump": 32, "normal_jump": 64}
+BUTTONS = {"forward": 1, "back": 2, "jump": 4, "drop": 8, "walk": 16,
+           "recovery_jump": 32, "normal_jump": 64, "recovery_approach": 128}
 
 
 def configure_window(directory):

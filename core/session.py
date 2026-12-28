@@ -16,7 +16,10 @@ from core.controls import configure_window, key_down
 from core.files import write_state, read_state, state_exists
 from core.manager import component_status, validate_components
 from core.navigation import PedestrianGraph
-from core.runtime import DIRECTIONS, MAX_INPUT_AMOUNT, WalkerControl, configure_logging, queue_movement
+from core.runtime import (
+    DIRECTIONS, MAX_INPUT_AMOUNT, WalkerControl, configure_logging,
+    disable_console_quick_edit, queue_movement,
+)
 from core.winmemory import Memory, elevate, game_pids, process_mutex
 from games import ACTIVE_GAMES, GAMES, ROOT, get_game
 
@@ -133,6 +136,7 @@ def request_admin(args, game):
 
 
 def run(args, game, pid=None):
+    disable_console_quick_edit()
     args.background = True
     backend = backend_for(game)
     try:
@@ -167,6 +171,7 @@ def run(args, game, pid=None):
 
 
 def launch(game, startup_type, argv=None):
+    disable_console_quick_edit()
     profile = get_game(game)
     parser = argparse.ArgumentParser(description=f"Launch {profile.title} and start walking.")
     parser.add_argument("--game", type=Path, default=profile.install_dir / profile.executable)

@@ -29,6 +29,7 @@ double __cdecl sqrt(double);
 #define MOVEMENT_FLAGS (AIRBORNE | WATER | CLIMBING | LANDING)
 #define RECOVERY_JUMP 32
 #define NORMAL_JUMP 64
+#define RECOVERY_APPROACH 128
 
 typedef struct { float x, y, z; } Vector;
 typedef struct { float x; DWORD x_pad; float y; DWORD y_pad; float z; DWORD z_pad; } NativeVector;
@@ -77,6 +78,8 @@ static uint64_t *(*native_call)(void);
 static void (*script_wait)(DWORD);
 static void (*script_unregister)(HMODULE);
 static BOOL camera_control_blocked;
+static DWORD recovery_ped;
+static float recovery_heading;
 
 static uint64_t *invoke(uint64_t hash, const uint64_t *args, size_t count) {
     native_init(hash);
@@ -109,6 +112,12 @@ static Vector decode_vector(const uint64_t *result) {
 
 static float clamp(float value, float low, float high) {
     return value < low ? low : value > high ? high : value;
+}
+
+static float wrap_heading(float angle) {
+    if (angle > 180.0f) return angle - 360.0f;
+    if (angle < -180.0f) return angle + 360.0f;
+    return angle;
 }
 
 static int valid_point(Vector point) {
@@ -250,6 +259,12 @@ static void update_input(const WorldState *world, DWORD now) {
     if (!recovery) recovery_attempted = FALSE;
     if (!normal) normal_pending = normal_attempted = FALSE;
     BOOL recovery_jump = recovery && !recovery_attempted && grounded;
+    if (!active || !(buttons & RECOVERY_APPROACH) || recovery_ped != world->ped)
+        recovery_ped = 0;
+    if (active && grounded && (buttons & RECOVERY_APPROACH) && direction == 2 && !recovery_ped) {
+        recovery_ped = world->ped;
+        recovery_heading = wrap_heading(world->heading);
+    }
     BOOL ground_walk = move && grounded && !jump && !recovery_jump && !normal;
     if (gait_ped && (world->flags & LOADED) && (!ground_walk || gait_ped != world->ped)) {
         if (INT(0x7239B21A38F536BA, gait_ped)) {  /* DOES_ENTITY_EXIST */
@@ -266,7 +281,14 @@ static void update_input(const WorldState *world, DWORD now) {
         InterlockedExchange(&GTWCamera.complete, request);
     }
     if (!active) return;
-    if (dx) {
+    if (recovery_ped && world->camera_mode == 4) {
+        /* Keep reverse input relative to the original forward bearing. */
+        float correction = wrap_heading(recovery_heading - world->camera_heading);
+        if (correction < -.5f || correction > .5f) {
+            float relative = FLOAT(0x743607648ADD4587);
+            CALL(0xB4EC2312F4E5B1F1, float_arg(wrap_heading(relative + correction)));
+        }
+    } else if (dx) {
         float heading = FLOAT(0x743607648ADD4587);
         CALL(0xB4EC2312F4E5B1F1, float_arg(heading - clamp(dx, -64, 64) * 0.22f));
     }
@@ -285,7 +307,7 @@ static void update_input(const WorldState *world, DWORD now) {
         }
     }
     if (recovery_jump || normal_fallback) {
-        float heading = world->camera_heading;
+        float heading = recovery_jump && recovery_ped ? recovery_heading : world->camera_heading;
         if (heading < 0) heading += 360.0f;
         CALL(0x8E2530AA8ADA980E, world->ped, float_arg(heading));  /* SET_ENTITY_HEADING */
         recovery_attempted |= recovery_jump;
@@ -295,15 +317,12 @@ static void update_input(const WorldState *world, DWORD now) {
         CALL(0x0AE4086104E067B1, world->ped, 1, !normal_fallback, 0);  /* TASK_JUMP */
     }
     if (move) {
-        int on_land = !(world->flags & WATER);
-        int slow_walk = on_land && world->camera_mode == 4;
         if (ground_walk) {
-            CALL(0x433083750C5E064A, world->ped, float_arg(slow_walk ? 0.60f : 1.0f));
-            CALL(0x085BF80FA50A39D1, world->ped, float_arg(slow_walk ? 0.55f : 1.0f));
+            CALL(0x433083750C5E064A, world->ped, float_arg(1.0f));
+            CALL(0x085BF80FA50A39D1, world->ped, float_arg(1.0f));
             gait_ped = world->ped;
         }
-        float stride = slow_walk ? 0.50f : 1.0f;
-        CALL(0xE8A25867FBA3B05E, 0, 31, float_arg(direction == 1 ? -stride : stride));
+        CALL(0xE8A25867FBA3B05E, 0, 31, float_arg(direction == 1 ? -1.0f : 1.0f));
     }
     ++GTWInput.applied;
 }
@@ -378,65 +397,108 @@ static void update_respawn(WorldState *world, DWORD now) {
 }
 
 static void update_first_person(const WorldState *world, DWORD now) {
-    static DWORD camera, previous_ped;
-    static Vector previous;
-    static float stride;
+    static DWORD camera, previous_ped, previous_at, impact_until, previous_health;
+    static Vector eye, view, previous_root;
+    static float eye_offset;
     DWORD unsafe = PAUSED | VEHICLE | WATER | DEAD | SWITCHING | ONLINE | RESPAWNING;
-    int enabled = (world->flags & LOADED) && !(world->flags & unsafe) &&
-                  !camera_control_blocked &&
-                  world->camera_mode == 4 && GTWInput.enabled &&
-                  now - GTWInput.heartbeat < 500 &&
-                  !INT(0xB15162CB5826E9E8) &&  /* IS_CUTSCENE_ACTIVE */
-                  !INT(0x68EDDA28A5976D07) && /* IS_AIM_CAM_ACTIVE */
-                  !INT(0xF3A21BCD95725A4A, 0, 25);  /* INPUT_AIM */
+    BOOL same_ped = camera && previous_ped == world->ped;
+    BOOL on_foot = (world->flags & LOADED) && !(world->flags & unsafe) && world->camera_mode == 4;
+    if (on_foot && ((world->flags & (AIRBORNE | LANDING)) ||
+                    INT(0x47E4E977581C5B55, world->ped) ||  /* IS_PED_RAGDOLL */
+                    (same_ped && world->health < previous_health))) {
+        impact_until = now + 300;
+    } else if (!same_ped) {
+        impact_until = now;
+    }
+    BOOL impact = (LONG)(impact_until - now) > 0;
+    BOOL enabled = on_foot && (!camera_control_blocked || (same_ped && impact)) &&
+                   !INT(0xB15162CB5826E9E8) &&  /* IS_CUTSCENE_ACTIVE */
+                   (impact || (!INT(0x68EDDA28A5976D07) &&  /* IS_AIM_CAM_ACTIVE */
+                               !INT(0xF3A21BCD95725A4A, 0, 25)));  /* INPUT_AIM */
     if (!enabled) {
         if (camera) {
             CALL(0x07E5B515DB0636FC, 0, 0, 0, 1, 0);  /* RENDER_SCRIPT_CAMS */
             CALL(0x865908C81A2C22E9, camera, 0);       /* DESTROY_CAM */
             camera = 0;
         }
-        previous_ped = 0;
-        stride = 0;
         return;
     }
 
+    CALL(0x0EF93E9F3D08C178, 1);  /* STOP_GAMEPLAY_CAM_SHAKING */
     Vector root = VECTOR(0x3FEF770D40960D5A, world->ped, 0);
     Vector rotation = VECTOR(0x837765A25378F0BB, 2);
-    float bob = 0;
-    if (world->ped == previous_ped && !(world->flags & MOVEMENT_FLAGS) &&
-        INT(0xDE4C184B2B9B071A, world->ped)) {  /* IS_PED_WALKING */
-        float dx = root.x - previous.x, dy = root.y - previous.y, dz = root.z - previous.z;
-        float distance = (float)sqrt(dx * dx + dy * dy);
-        if (distance > .001f && distance < .22f && dz > -.09f && dz < .09f) {
-            stride += distance;
-            if (stride >= 1.25f) stride -= 1.25f;
-            bob = .018f * (float)sin(stride * 5.02654825f);
-        } else {
-            stride = 0;
-        }
-    } else {
-        stride = 0;
+    rotation.x = FLOAT(0x3A6867B4845BEDA2);  /* GET_GAMEPLAY_CAM_RELATIVE_PITCH */
+    BOOL recovery_view = recovery_ped == world->ped && recovery_ped != 0;
+    if (recovery_view) rotation.z = recovery_heading;
+    root.z += .67f;
+    float frame_x = root.x - previous_root.x, frame_y = root.y - previous_root.y;
+    float frame_z = root.z - previous_root.z;
+    BOOL reset = !same_ped || frame_x * frame_x + frame_y * frame_y + frame_z * frame_z > 64.0f;
+    float elapsed = clamp((float)(now - previous_at), 0, 50);
+    if (reset) {
+        eye = root;
+        view = rotation;
+    } else if (!impact) {
+        /* Keep the horizon fixed through impacts, then ease back to the look direction. */
+        float look_blend = elapsed / (elapsed + 105.0f);
+        float yaw_step = wrap_heading(rotation.z - view.z) * look_blend;
+        float pitch_step = (rotation.x - view.x) * look_blend;
+        view.z = wrap_heading(view.z + clamp(yaw_step, -.18f * elapsed, .18f * elapsed));
+        view.x += clamp(pitch_step, -.12f * elapsed, .12f * elapsed);
     }
-    previous = root;
+    previous_at = now;
     previous_ped = world->ped;
+    previous_health = world->health;
+    previous_root = root;
 
-    /* Keep the eye just ahead of the player model, with room for the near plane. */
-    root.z += .67f + bob;
-    float yaw = rotation.z * .01745329252f;
+    float yaw = view.z * .01745329252f;
     float x = -(float)sin(yaw), y = (float)cos(yaw);
-    float offset = .40f;
+    if (!reset) {
+        if (impact) {
+            float blend = elapsed / (elapsed + 360.0f);
+            eye.x += (root.x - eye.x) * blend;
+            eye.y += (root.y - eye.y) * blend;
+            eye.z += (root.z - eye.z) * blend;
+        } else {
+            /* Follow walking speed promptly while filtering lateral and vertical gait. */
+            float dx = root.x - eye.x, dy = root.y - eye.y;
+            float forward = (dx * x + dy * y) * elapsed / (elapsed + 55.0f);
+            float lateral = (dx * y - dy * x) * elapsed / (elapsed + 275.0f);
+            /* Avoid a catch-up lurch when a long fall returns to walking. */
+            forward = clamp(forward, -.005f * elapsed, .005f * elapsed);
+            lateral = clamp(lateral, -.005f * elapsed, .005f * elapsed);
+            eye.x += forward * x + lateral * y;
+            eye.y += forward * y - lateral * x;
+            float vertical = (root.z - eye.z) * elapsed / (elapsed + 280.0f);
+            eye.z += clamp(vertical, -.004f * elapsed, .004f * elapsed);
+        }
+    }
+
+    /* Trace from the player's eye to the filtered camera, including its near plane. */
+    Vector target = {eye.x + x * .40f, eye.y + y * .40f, eye.z};
+    float dx = target.x - root.x, dy = target.y - root.y, dz = target.z - root.z;
+    float length = (float)sqrt(dx * dx + dy * dy + dz * dz);
+    if (length < .001f) length = .001f;
+    float margin = .20f / length;
+    float offset = 1.0f;
     DWORD ray = INT(0x377906D8A31E5586,  /* START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE */
         float_arg(root.x), float_arg(root.y), float_arg(root.z),
-        float_arg(root.x + x * .60f), float_arg(root.y + y * .60f), float_arg(root.z),
+        float_arg(target.x + dx * margin), float_arg(target.y + dy * margin),
+        float_arg(target.z + dz * margin),
         1 | 16, world->ped, 7);
     DWORD hit = 0, entity = 0;
     NativeVector point = {0}, normal = {0};
     if (INT(0x3D87450E15D98694, ray, PTR(&hit), PTR(&point), PTR(&normal), PTR(&entity)) == 2 && hit) {
-        float distance = (point.x - root.x) * x + (point.y - root.y) * y;
-        offset = clamp(distance - .20f, 0, offset);
+        float fraction = ((point.x - root.x) * dx + (point.y - root.y) * dy +
+                          (point.z - root.z) * dz) / (length * length);
+        offset = clamp(fraction - margin, 0, 1);
     }
-    root.x += x * offset;
-    root.y += y * offset;
+    /* Pull in immediately at a wall and ease back out when it clears. */
+    if (reset || offset <= eye_offset) eye_offset = offset;
+    else eye_offset += (offset - eye_offset) * elapsed / (elapsed + 110.0f);
+    root.x += dx * eye_offset;
+    root.y += dy * eye_offset;
+    root.z += dz * eye_offset;
 
     BOOL starting = !camera;
     if (starting) {
@@ -445,8 +507,8 @@ static void update_first_person(const WorldState *world, DWORD now) {
         CALL(0xC7848EFCCC545182, camera, float_arg(.17f));  /* SET_CAM_NEAR_CLIP */
     }
     CALL(0x4D41783FB745E42E, camera, float_arg(root.x), float_arg(root.y), float_arg(root.z));
-    CALL(0x85973643155D0B07, camera, float_arg(rotation.x), float_arg(0),
-         float_arg(rotation.z), 2);
+    CALL(0x85973643155D0B07, camera, float_arg(view.x), float_arg(0),
+         float_arg(view.z), 2);
     CALL(0xB13C14F66A00D047, camera, float_arg(FLOAT(0x65019750A0324133)));  /* SET_CAM_FOV */
     if (starting)
         CALL(0x07E5B515DB0636FC, 1, 0, 0, 1, 0);
