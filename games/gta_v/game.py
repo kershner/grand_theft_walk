@@ -34,6 +34,7 @@ LOADED, PAUSED, BLOCKED, VEHICLE, AIRBORNE, WATER, DEAD, SWITCHING, ONLINE, CLIM
     1 << index for index in range(10)
 )
 LANDING = 1 << 10
+RESPAWNING = 1 << 11
 
 
 class Memory(ProcessMemory):
@@ -131,7 +132,7 @@ class Game:
             in_vehicle=bool(flags & VEHICLE), in_air=bool(flags & AIRBORNE), climbing=bool(flags & CLIMBING),
             standing=not bool(flags & (AIRBORNE | WATER | LANDING)), in_water=bool(flags & WATER),
             landing=bool(flags & LANDING),
-            player_state=int(bool(flags & DEAD)), ped_state=0, interior=interior,
+            player_state=int(bool(flags & (DEAD | RESPAWNING))), ped_state=0, interior=interior,
             game_time_ms=timer, vertical_speed=vertical_speed, camera_mode=camera_mode,
             heading=math.radians(heading), camera_heading=math.radians(camera_heading),
             camera_pitch=math.radians(pitch), background_control=self.mem.background_control,

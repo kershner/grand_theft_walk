@@ -416,6 +416,22 @@ class ScheduledBroadcastTests(StateTestCase):
         schedule.start(self.now + schedule.poster_seconds)
         self.assertEqual(schedule.data['session_seconds'], 7200)
 
+    def test_start_command_adds_a_newly_configured_game_to_a_saved_lineup(self):
+        schedule = self.schedule()
+        schedule.start(self.now)
+        now = schedule.data['deadline']
+        schedule.advance(now)
+        schedule.interrupt(now)
+        previous_order = schedule.data['lineup']['games'][:]
+        schedule.games = [*schedule.games, 'gta_iv']
+
+        schedule.request_start(now, 'gta_iv')
+
+        self.assertEqual(schedule.data['game'], 'gta_iv')
+        self.assertEqual(schedule.data['lineup']['games'], [previous_order[0], 'gta_iv', *previous_order[1:]])
+        self.assertTrue(schedule.starting(now))
+        self.assertEqual(schedule.data['next_start_at'], now + schedule.poster_seconds)
+
     def test_start_command_cannot_repeat_a_game_in_the_unfinished_cycle(self):
         schedule = self.schedule()
         first_game = schedule.data['game']

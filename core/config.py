@@ -249,6 +249,15 @@ class BroadcastSchedule:
                 (lineup is None or lineup['date'] != day.isoformat() or set(lineup['games']) != set(self.games))):
             lineup = self.data['lineup'] = self.daily_lineup(day, lineup, completed)
         block = self.data['blocks_completed']
+        if game in self.games and game not in lineup['games']:
+            # An explicit selection can add a newly configured game to today's
+            # saved lineup without rebuilding the rest of the rotation.
+            order = lineup['games']
+            slot = block % (len(order) + 1)
+            order.insert(slot, game)
+            if slot < len(lineup['priority']):
+                lineup['priority'].insert(slot, game)
+            self.data['slot_id'] = uuid.uuid4().hex
         if game in lineup['games'] and game != self.lineup_game(lineup, block):
             order = lineup['games']
             slot, requested = block % len(order), order.index(game)

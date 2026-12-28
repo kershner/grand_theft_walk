@@ -4,6 +4,14 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#ifdef __TINYC__
+/* The bundled TCC's Win64 math.h uses unsupported x87 constraints. */
+double __cdecl sin(double);
+double __cdecl cos(double);
+double __cdecl sqrt(double);
+#else
+#include <math.h>
+#endif
 
 #define GAME_ID 4
 #define LOADED 1
@@ -17,6 +25,7 @@
 #define ONLINE 256
 #define CLIMBING 512
 #define LANDING 1024
+#define RESPAWNING 2048
 #define MOVEMENT_FLAGS (AIRBORNE | WATER | CLIMBING | LANDING)
 #define RECOVERY_JUMP 32
 #define NORMAL_JUMP 64
@@ -67,6 +76,7 @@ static void (*native_push)(uint64_t);
 static uint64_t *(*native_call)(void);
 static void (*script_wait)(DWORD);
 static void (*script_unregister)(HMODULE);
+static BOOL camera_control_blocked;
 
 static uint64_t *invoke(uint64_t hash, const uint64_t *args, size_t count) {
     native_init(hash);
@@ -125,8 +135,9 @@ static void update_world(WorldState *world, DWORD now) {
     if (!valid_point(world->position)) return;
     world->flags = LOADED;
     if (INT(0xB0034A223497FFCB)) world->flags |= PAUSED;
-    if (!INT(0x49C32D60007AFA47, player) || !INT(0x5A859503B0C08678)
-            || INT(0x991251AFC3981F84) || INT(0x47E4E977581C5B55, ped))
+    camera_control_blocked = !INT(0x49C32D60007AFA47, player) ||
+        !INT(0x5A859503B0C08678) || INT(0x991251AFC3981F84);
+    if (camera_control_blocked || INT(0x47E4E977581C5B55, ped))
         world->flags |= BLOCKED;
     if (INT(0x997ABD671D25CA0B, ped, 1)) world->flags |= VEHICLE;
     if (INT(0x886E37EC497200B6, ped) || INT(0xFB92A102F1C4DFA3, ped)
@@ -297,22 +308,25 @@ static void update_input(const WorldState *world, DWORD now) {
     ++GTWInput.applied;
 }
 
+static void teleport_player(Vector target, float heading) {
+    int player = INT(0x4F8644AF03D0E0D6);
+    CALL(0xAD15F075A4DA0FDE, player, float_arg(target.x), float_arg(target.y), float_arg(target.z),
+         float_arg(heading), 0, 1, 0);
+}
+
 static void restore_checkpoint(const WorldState *world, DWORD now) {
     LONG request = GTWCheckpoint.request;
     if (!request || request == GTWCheckpoint.complete || world->flags != LOADED) return;
     GTWCheckpoint.status = 0;
     if (now - GTWCheckpoint.heartbeat <= 1000 && GTWCheckpoint.model == world->model
             && valid_point(GTWCheckpoint.position) && GTWCheckpoint.heading >= 0 && GTWCheckpoint.heading <= 360) {
-        int player = INT(0x4F8644AF03D0E0D6);
-        Vector target = GTWCheckpoint.position;
-        CALL(0xAD15F075A4DA0FDE, player, float_arg(target.x), float_arg(target.y), float_arg(target.z),
-             float_arg(GTWCheckpoint.heading), 0, 1, 0);
+        teleport_player(GTWCheckpoint.position, GTWCheckpoint.heading);
         GTWCheckpoint.status = 1;
     }
     InterlockedExchange(&GTWCheckpoint.complete, request);
 }
 
-static void update_respawn(const WorldState *world, DWORD now) {
+static void update_respawn(WorldState *world, DWORD now) {
     /* Stock Story Mode restart points registered in standard_global_init. */
     static const float hospitals[][4] = {
         {-449.7836f, -341.3995f, 33.5024f, 83.1352f},
@@ -321,31 +335,121 @@ static void update_respawn(const WorldState *world, DWORD now) {
         {1838.495f, 3672.222f, 33.2783f, 206.5448f},
         {-242.2981f, 6325.233f, 31.4271f, 335.2387f},
     };
-    static BOOL active, seen_dead;
+    static const float *hospital;
+    static BOOL seen_dead, teleporting;
     static DWORD started;
     BOOL playable = (world->flags & (LOADED | PAUSED | BLOCKED | DEAD)) == LOADED;
-    if (active) {
+    if (hospital) {
         seen_dead |= (world->flags & DEAD) != 0;
-        if ((playable && seen_dead) || now - started >= 30000) {
-            CALL(0xA2716D40842EAF79);  /* CLEAR_RESTART_COORD_OVERRIDE */
-            active = FALSE;
+        if (now - started >= 30000) {
+            hospital = NULL;
+        } else if (playable && seen_dead && !INT(0x02B15662D7F8886F)) {  /* IS_PLAYER_TELEPORT_ACTIVE */
+            float dx = world->position.x - hospital[0];
+            float dy = world->position.y - hospital[1];
+            float dz = world->position.z - hospital[2];
+            if (!teleporting && dx * dx + dy * dy + dz * dz > 100.0f) {
+                /* Story Mode can replace the override during its death sequence. */
+                teleport_player((Vector){hospital[0], hospital[1], hospital[2]}, hospital[3]);
+                teleporting = TRUE;
+            } else {
+                hospital = NULL;
+            }
         }
+        if (!hospital)
+            CALL(0xA2716D40842EAF79);  /* CLEAR_RESTART_COORD_OVERRIDE */
     }
 
     LONG request = GTWRespawn.request;
-    if (!request || request == GTWRespawn.complete) return;
-    if (!active && playable && world->health && now - GTWRespawn.heartbeat <= 1000
-            && GTWRespawn.ped == world->ped && GTWRespawn.model == world->model) {
-        int index = INT(0xD53343AA4FB7DD28, 0, sizeof(hospitals) / sizeof(hospitals[0]));
-        const float *hospital = hospitals[index];
-        CALL(0x706B5EDCAA7FA663, float_arg(hospital[0]), float_arg(hospital[1]),
-             float_arg(hospital[2]), float_arg(hospital[3]));  /* SET_RESTART_COORD_OVERRIDE */
-        CALL(0x6B76DC1F3AE6E6A3, world->ped, 0, 0, 0);  /* SET_ENTITY_HEALTH */
-        active = TRUE;
-        seen_dead = FALSE;
-        started = now;
+    if (request && request != GTWRespawn.complete) {
+        if (!hospital && playable && world->health && now - GTWRespawn.heartbeat <= 1000
+                && GTWRespawn.ped == world->ped && GTWRespawn.model == world->model) {
+            int index = INT(0xD53343AA4FB7DD28, 0, sizeof(hospitals) / sizeof(hospitals[0]));
+            hospital = hospitals[index];
+            CALL(0x706B5EDCAA7FA663, float_arg(hospital[0]), float_arg(hospital[1]),
+                 float_arg(hospital[2]), float_arg(hospital[3]));  /* SET_RESTART_COORD_OVERRIDE */
+            CALL(0x6B76DC1F3AE6E6A3, world->ped, 0, 0, 0);  /* SET_ENTITY_HEALTH */
+            seen_dead = teleporting = FALSE;
+            started = now;
+        }
+        InterlockedExchange(&GTWRespawn.complete, request);
     }
-    InterlockedExchange(&GTWRespawn.complete, request);
+    if (hospital)
+        world->flags |= BLOCKED | RESPAWNING;
+}
+
+static void update_first_person(const WorldState *world, DWORD now) {
+    static DWORD camera, previous_ped;
+    static Vector previous;
+    static float stride;
+    DWORD unsafe = PAUSED | VEHICLE | WATER | DEAD | SWITCHING | ONLINE | RESPAWNING;
+    int enabled = (world->flags & LOADED) && !(world->flags & unsafe) &&
+                  !camera_control_blocked &&
+                  world->camera_mode == 4 && GTWInput.enabled &&
+                  now - GTWInput.heartbeat < 500 &&
+                  !INT(0xB15162CB5826E9E8) &&  /* IS_CUTSCENE_ACTIVE */
+                  !INT(0x68EDDA28A5976D07) && /* IS_AIM_CAM_ACTIVE */
+                  !INT(0xF3A21BCD95725A4A, 0, 25);  /* INPUT_AIM */
+    if (!enabled) {
+        if (camera) {
+            CALL(0x07E5B515DB0636FC, 0, 0, 0, 1, 0);  /* RENDER_SCRIPT_CAMS */
+            CALL(0x865908C81A2C22E9, camera, 0);       /* DESTROY_CAM */
+            camera = 0;
+        }
+        previous_ped = 0;
+        stride = 0;
+        return;
+    }
+
+    Vector root = VECTOR(0x3FEF770D40960D5A, world->ped, 0);
+    Vector rotation = VECTOR(0x837765A25378F0BB, 2);
+    float bob = 0;
+    if (world->ped == previous_ped && !(world->flags & MOVEMENT_FLAGS) &&
+        INT(0xDE4C184B2B9B071A, world->ped)) {  /* IS_PED_WALKING */
+        float dx = root.x - previous.x, dy = root.y - previous.y, dz = root.z - previous.z;
+        float distance = (float)sqrt(dx * dx + dy * dy);
+        if (distance > .001f && distance < .22f && dz > -.09f && dz < .09f) {
+            stride += distance;
+            if (stride >= 1.25f) stride -= 1.25f;
+            bob = .018f * (float)sin(stride * 5.02654825f);
+        } else {
+            stride = 0;
+        }
+    } else {
+        stride = 0;
+    }
+    previous = root;
+    previous_ped = world->ped;
+
+    /* Keep the eye just ahead of the player model, with room for the near plane. */
+    root.z += .67f + bob;
+    float yaw = rotation.z * .01745329252f;
+    float x = -(float)sin(yaw), y = (float)cos(yaw);
+    float offset = .40f;
+    DWORD ray = INT(0x377906D8A31E5586,  /* START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE */
+        float_arg(root.x), float_arg(root.y), float_arg(root.z),
+        float_arg(root.x + x * .60f), float_arg(root.y + y * .60f), float_arg(root.z),
+        1 | 16, world->ped, 7);
+    DWORD hit = 0, entity = 0;
+    NativeVector point = {0}, normal = {0};
+    if (INT(0x3D87450E15D98694, ray, PTR(&hit), PTR(&point), PTR(&normal), PTR(&entity)) == 2 && hit) {
+        float distance = (point.x - root.x) * x + (point.y - root.y) * y;
+        offset = clamp(distance - .20f, 0, offset);
+    }
+    root.x += x * offset;
+    root.y += y * offset;
+
+    BOOL starting = !camera;
+    if (starting) {
+        camera = INT(0xC3981DCE61D9E13F, PTR("DEFAULT_SCRIPTED_CAMERA"), 1);  /* CREATE_CAM */
+        if (!camera) return;
+        CALL(0xC7848EFCCC545182, camera, float_arg(.17f));  /* SET_CAM_NEAR_CLIP */
+    }
+    CALL(0x4D41783FB745E42E, camera, float_arg(root.x), float_arg(root.y), float_arg(root.z));
+    CALL(0x85973643155D0B07, camera, float_arg(rotation.x), float_arg(0),
+         float_arg(rotation.z), 2);
+    CALL(0xB13C14F66A00D047, camera, float_arg(FLOAT(0x65019750A0324133)));  /* SET_CAM_FOV */
+    if (starting)
+        CALL(0x07E5B515DB0636FC, 1, 0, 0, 1, 0);
 }
 
 static void script_main(void) {
@@ -354,15 +458,21 @@ static void script_main(void) {
     for (;;) {
         DWORD now = GetTickCount();
         update_world(&world, now);
+        if (!(world.flags & ONLINE)) {
+            update_protection(&world);
+            update_respawn(&world, now);
+        }
         InterlockedIncrement(&GTWWorld.sequence);
         memcpy((char *)&GTWWorld + sizeof(LONG), (char *)&world + sizeof(LONG), sizeof(world) - sizeof(LONG));
         InterlockedIncrement(&GTWWorld.sequence);
-        if (world.flags & ONLINE) return;
-        update_protection(&world);
+        if (world.flags & ONLINE) {
+            update_first_person(&world, now);
+            return;
+        }
         update_peaceful(&world, now);
         restore_checkpoint(&world, now);
-        update_respawn(&world, now);
         update_input(&world, now);
+        update_first_person(&world, now);
         script_wait(0);
     }
 }

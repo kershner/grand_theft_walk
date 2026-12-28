@@ -150,7 +150,7 @@ class ManagedGames:
             try:
                 self.focus(state.get('pid'))
             except RuntimeError:
-                if game not in ('gta_iii', 'gta_v') or not state.get('pid') or not state.get('background_control'):
+                if game not in ('gta_iii', 'gta_v', 'gta_iv') or not state.get('pid') or not state.get('background_control'):
                     raise
                 logger.info('%s is ready with background input.', get_game(game).title)
             return True
@@ -184,6 +184,13 @@ class ManagedGames:
         if not pid:
             raise RuntimeError('The controller did not report a game process.')
         user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        owner = ctypes.c_ulong()
+        foreground = user32.GetForegroundWindow()
+        if foreground:
+            user32.GetWindowThreadProcessId(ctypes.c_void_p(foreground), ctypes.byref(owner))
+        if owner.value == pid:
+            return
         windows = []
         callback_type = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
 
@@ -285,6 +292,8 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
         schedule = BroadcastSchedule(params, mode, game, path=schedule_path, resume_live=resume_live)
         if start_now or skip_countdown:
             schedule.request_start(time.time(), game, skip_countdown=skip_countdown)
+            if game is not None and schedule.data['game'] != game:
+                raise RuntimeError(f"The saved rotation cannot start with {get_game(game).title} in the current slot.")
         games = ManagedGames(params)
         obs, sync, metadata = None, None, None
         services = []
@@ -369,7 +378,11 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
                     else:
                         schedule.request_start(now, request.get('game'),
                                                skip_countdown=request.get('skip_countdown', False))
-                        logger.info('Launch requested: %s.', schedule.data['phase'])
+                        if request.get('game') not in (None, schedule.data['game']):
+                            logger.warning('The current slot remains %s. The request for %s was not applied.',
+                                           get_game(schedule.data['game']).title, get_game(request['game']).title)
+                        else:
+                            logger.info('Launch requested: %s.', schedule.data['phase'])
                 if future is not None and future.done():
                     try:
                         published = future.result()

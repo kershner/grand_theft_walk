@@ -85,7 +85,7 @@ class Walking:
 
     def __init__(self, graph=None, navigation_error=None, focused=None, bindings=None,
                  turn_multiplier=1, exploration_path=None, seconds_per_step=SECONDS_PER_STEP,
-                 turn_alignment=(.65, 1.)):
+                 turn_alignment=(.65, 1.), *, manual_turn_multiplier=None):
         bindings = bindings if bindings is not None else {"forward": "w", "back": "s", "walk": "f2"}
         self.keys = Keys(bindings, focused=focused)
         self.walk_modifier = {"walk"} if "walk" in bindings else set()
@@ -94,10 +94,12 @@ class Walking:
         self.smooth_turn = SmoothTurn(speed=80 * turn_multiplier, acceleration=120 * turn_multiplier)
         self.sweep_turn = SmoothTurn(speed=128 * turn_multiplier, acceleration=320 * turn_multiplier)
         self.turn_multiplier = turn_multiplier
+        self.manual_turn_multiplier = turn_multiplier if manual_turn_multiplier is None else manual_turn_multiplier
         self.seconds_per_step = seconds_per_step
         self.turn_alignment = turn_alignment
         self.terrain = self.pilot = self.navigation_history = None
         self.manual_turn = 0
+        self.turn_before_walking = False
         self.manual_direction = None
         self.manual_until = 0.
         self.manual_origin = None
@@ -112,11 +114,12 @@ class Walking:
         self.wedge_observation = None
         self.wedge_retry_at = 0.
 
-    def steer(self, direction, state, amount=1):
+    def steer(self, direction, state, amount=1, *, turn_before_walking=False):
         if type(amount) is not int or not 1 <= amount <= MAX_INPUT_AMOUNT or not can_control(state):
             return False
         if direction in ("left", "right"):
-            self.manual_turn += (-1 if direction == "left" else 1) * amount * MOUSE_UNITS_PER_STEP * self.turn_multiplier
+            self.manual_turn += (-1 if direction == "left" else 1) * amount * MOUSE_UNITS_PER_STEP * self.manual_turn_multiplier
+            self.turn_before_walking = turn_before_walking
         elif direction in ("forward", "back"):
             self.manual_direction = direction
             self.manual_until = time.monotonic() + amount * self.seconds_per_step
@@ -394,7 +397,9 @@ class Walking:
 
         if action.phase == 'turn':
             error = angle_delta(self.pilot.course, facing)
-            if error * action.side > .1:
+            remaining = error * action.side
+            turn_margin = .035 if self.pilot.progress_only else .1
+            if remaining > turn_margin:
                 if now - action.started >= 6:
                     self.pilot.course = facing
                     self.finish_sweep()
@@ -402,16 +407,26 @@ class Walking:
                 turn = self.sweep_turn.step(-error * 256 * self.turn_multiplier, now)
                 if turn:
                     self.keys.turn(turn)
+                if (self.pilot.progress_only and remaining < .20
+                        and self.pilot.water_ahead(position, facing, now, dry_footing=True) is not True):
+                    self.keys.set(self.walk_modifier | {'forward'})
+                    return 'obstacle recovery: walking into the new heading'
+                self.keys.release()
                 return 'obstacle recovery: turning to check the next heading'
             self.sweep_turn.reset()
+            if self.pilot.progress_only:
+                # Analog camera input can carry past the target. Probe the
+                # heading we reached before deciding whether to turn again.
+                self.pilot.course = facing
             action.phase, action.started, action.origin = 'forward', now, position
             action.checkpoint = 0.
 
         wet = False
         if action.phase == 'forward':
             wet = self.pilot.water_ahead(position, facing, now, dry_footing=True) is True
-            clear = (not wet and abs(angle_delta(self.pilot.course, facing)) <= .25
-                     and (self.pilot.progress_only or not self.pilot.hazard_ahead(position, facing)))
+            clear = not wet and (self.pilot.progress_only or (
+                abs(angle_delta(self.pilot.course, facing)) <= .25
+                and not self.pilot.hazard_ahead(position, facing)))
             if clear:
                 progress = forward_displacement(action.origin, position, self.pilot.course)
                 if progress >= RECOVERY_FORWARD_DISTANCE:
@@ -424,6 +439,16 @@ class Walking:
                     action.checkpoint, action.started = progress, now
                 if now - action.started < 1.5:
                     self.keys.set(self.walk_modifier | {'forward'})
+                    if self.pilot.progress_only:
+                        # Counter camera recentering toward the obstacle while
+                        # probing. Never steer back against the sweep direction.
+                        error = angle_delta(self.pilot.course, facing)
+                        if error * action.side > .035:
+                            turn = self.sweep_turn.step(-error * 420 * self.turn_multiplier, now)
+                            if turn:
+                                self.keys.turn(turn)
+                        else:
+                            self.sweep_turn.reset()
                     return 'obstacle recovery: testing forward progress'
 
         if action.headings >= SWEEP_HEADINGS:
@@ -433,8 +458,10 @@ class Walking:
             self.finish_sweep()
             return None
         action.headings += 1
+        self.sweep_turn.reset()
         action.phase, action.started = 'turn', now
-        self.pilot.course += action.side * math.tau / SWEEP_HEADINGS
+        sweep_heading = facing if self.pilot.progress_only else self.pilot.course
+        self.pilot.course = sweep_heading + action.side * math.tau / SWEEP_HEADINGS
         self.keys.release()
         return 'obstacle recovery: turning to check the next heading'
 
@@ -457,7 +484,9 @@ class Walking:
             turn, self.manual_turn = self.smooth_turn.nudge(self.manual_turn, now)
             if turn:
                 self.keys.turn(turn)
-            direction = self.manual_direction or ('forward' if enabled else None)
+            direction = self.manual_direction or ('forward' if enabled and not self.turn_before_walking else None)
+            if not self.manual_turn:
+                self.turn_before_walking = False
             if direction:
                 self.keys.set(self.walk_modifier | {direction})
             else:
@@ -588,6 +617,7 @@ class Controller:
         self.movement = Walking(graph, self.navigation_error, focused=mem.foreground,
                                 bindings=getattr(backend, "WALK_KEYS", None),
                                 turn_multiplier=getattr(backend, "TURN_MULTIPLIER", 1),
+                                manual_turn_multiplier=getattr(backend, "MANUAL_TURN_MULTIPLIER", None),
                                 exploration_path=self.state_dir / "exploration",
                                 seconds_per_step=getattr(backend, "SECONDS_PER_STEP", SECONDS_PER_STEP),
                                 turn_alignment=getattr(backend, "TURN_ALIGNMENT", (.65, 1.)))
@@ -620,7 +650,8 @@ class Controller:
         self.jump = HighJump(self.game, self.bindings, binder=jump_binder) if self.capabilities.jump else None
         self.movement.jump_supported = self.jump is not None
         self.view = ViewControl(focused=mem.foreground,
-                                look_multiplier=getattr(backend, "LOOK_MULTIPLIER", 1)) if self.capabilities.view else None
+                                look_multiplier=getattr(backend, "LOOK_MULTIPLIER", 1),
+                                look_step_multiplier=getattr(backend, "LOOK_STEP_MULTIPLIER", 1)) if self.capabilities.view else None
         self.input = getattr(backend, "make_input", NativeInput)(mem) if getattr(args, "background", False) else None
         self.radio = Radio(mem, self.session) if self.capabilities.radio else None
         if self.radio is not None:
@@ -858,6 +889,9 @@ class Controller:
         stalled = False
         position = state.get('position')
         in_water = state.get('in_water')
+        if in_water and getattr(getattr(self, 'backend', None), 'SWIMMING_IDLE_RESPAWN', False) is True:
+            self.no_progress = self.respawn_vote = None
+            return None
         swimming = in_water and getattr(getattr(self.movement, 'terrain', None), 'can_swim', False)
         on_foot = not in_water and state.get('ped_state', 0) in (0, 1)
         recovering_jump = self.movement.jump_action is not None
@@ -866,12 +900,28 @@ class Controller:
             point = tuple(position[a] for a in ('x', 'y', 'z'))
             previous = getattr(self, 'no_progress', None)
             identity = state.get('identity')
-            if (previous is None or previous[3] != identity or not 0 <= now - previous[1] <= 2
-                    or math.dist(point[:2], previous[2][:2]) >= PROGRESS_DISTANCE
-                    or (not state.get('in_air') and abs(point[2] - previous[2][2]) >= 3)):
+            if previous is None or previous[3] != identity or not 0 <= now - previous[1] <= 2:
                 previous = (now, now, point, identity)
+                self.progress_departure = None
+            outside = math.dist(point[:2], previous[2][:2]) >= PROGRESS_DISTANCE
+            elevation_changed = (not swimming and not state.get('in_air')
+                                 and abs(point[2] - previous[2][2]) >= 3)
+            if (elevation_changed
+                    or (outside and not (recovering_jump or getattr(self.movement, 'turn_backoff', None)))):
+                previous = (now, now, point, identity)
+                self.progress_departure = None
+            elif outside:
+                # A brief recovery excursion can end back at the same obstacle.
+                departure = getattr(self, 'progress_departure', None)
+                if departure is None:
+                    self.progress_departure = now
+                elif now - departure >= 3:
+                    previous = (departure, now, point, identity)
+                    self.progress_departure = None
+            else:
+                self.progress_departure = None
             self.no_progress = (previous[0], now, previous[2], identity)
-            stalled = now - previous[0] >= NO_PROGRESS_SECONDS
+            stalled = not outside and now - previous[0] >= NO_PROGRESS_SECONDS
         else:
             self.no_progress = None
         loop = pilot and pilot.loop_respawn and not in_water
@@ -933,8 +983,13 @@ class Controller:
         if self.jump:
             recovery_jump = self.movement.recovery_jump_request
             request = recovery_jump if isinstance(recovery_jump, dict) else self.settings.get("jump")
+            if isinstance(request, dict) and request is not recovery_jump and request_expired(request):
+                request = None
             self.jump.tick(request, state, now, saving=saving,
-                           auto_climb=self.settings['walking'] and self.capabilities.ledge_drop)
+                           auto_climb=self.settings['walking'] and (self.capabilities.ledge_drop
+                               or callable(getattr(type(self.game), 'ledge_pull_up_candidate', None))))
+            if self.jump.ledge_landed is True:
+                self.movement.steer(random.choice(('left', 'right')), state, 20, turn_before_walking=True)
             self.movement.jump_feedback(self.jump.last_request, self.jump.result)
             if isinstance(recovery_jump, dict) and self.jump.last_request == recovery_jump["id"]:
                 self.movement.recovery_jump_request = None

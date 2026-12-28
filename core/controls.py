@@ -158,9 +158,10 @@ class Keys:
 
 
 class ViewControl:
-    def __init__(self, focused=None, look_multiplier=1):
+    def __init__(self, focused=None, look_multiplier=1, look_step_multiplier=1):
         self.keys = Keys(focused=focused)
         self.look_multiplier = look_multiplier
+        self.look_step_multiplier = look_step_multiplier
         self.turn = SmoothTurn()
         self.last_request = None
         self.next_center_at = None
@@ -193,7 +194,7 @@ class ViewControl:
             self.centering = False
             self.automatic_centering = False
             self.pending += (
-                (-1 if direction == "up" else 1) * amount * MOUSE_UNITS_PER_STEP
+                (-1 if direction == "up" else 1) * amount * MOUSE_UNITS_PER_STEP * self.look_step_multiplier
             )
         else:
             return False
@@ -234,6 +235,7 @@ class HighJump:
         self.recovery_key = getattr(type(game), 'RECOVERY_JUMP_KEY', 'jump')
         self.normal_key = getattr(type(game), 'NORMAL_JUMP_KEY', 'jump')
         bindings_by_action = {"jump": "space", "drop": "f", self.recovery_key: "space", self.normal_key: "space"}
+        bindings_by_action['drop'] = getattr(type(game), 'LEDGE_DROP_KEY', bindings_by_action['drop'])
         self.keys = Keys(bindings_by_action, focused=game.mem.foreground)
         self.last_request = None
         self.player = None
@@ -244,31 +246,66 @@ class HighJump:
         self.climb_anchor = None
         self.climb_since = self.climb_retry_at = 0.0
         self.climb_attempts = 0
+        self.ledge_drop_player = None
+        self.ledge_drop_deadline = 0.
+        self.ledge_drop_height = None
+        self.ledge_drop_descending = False
+        self.ledge_landed = False
 
     def cancel(self):
         self.keys.release()
         self.player = None
 
     def auto_pull_up(self, state, now, enabled):
+        self.ledge_landed = False
+        pull_up_candidate = getattr(self.game, 'ledge_pull_up_candidate', None)
+        retry_input = pull_up_candidate is not None and pull_up_candidate(state) is True
+        if self.ledge_drop_player is not None:
+            if (not enabled or now >= self.ledge_drop_deadline or state.get('in_water')
+                    or not can_control(state)
+                    or self.ledge_drop_player != (state.get('ped'), state.get('identity'))):
+                self.ledge_drop_player = None
+            elif state.get('standing') and not state.get('in_air'):
+                height = state.get('position', {}).get('z')
+                self.ledge_landed = (self.ledge_drop_descending and height is not None
+                                     and self.ledge_drop_height is not None
+                                     and height < self.ledge_drop_height - .2)
+                self.ledge_drop_player = None
+            elif state.get('in_air') and state.get('vertical_speed', 0) < -.03:
+                self.ledge_drop_descending = True
         candidate = (enabled and can_control(state) and not state.get('in_water')
                      and state.get('in_air') and not state.get('standing')
                      and abs(state.get('vertical_speed', 0)) < .03)
         anchor = (state.get('ped'), state.get('identity'),
                   tuple(state.get('position', {}).get(axis, 0) for axis in ('x', 'y', 'z')))
         if (not candidate or self.climb_anchor is None or anchor[:2] != self.climb_anchor[:2]
-                or sum((a - b) ** 2 for a, b in zip(anchor[2], self.climb_anchor[2])) > .04):
+                or sum((a - b) ** 2 for a, b in zip(anchor[2], self.climb_anchor[2])) > (.16 if retry_input else .04)):
             self.climb_anchor = anchor if candidate else None
             self.climb_since, self.climb_attempts = now, 0
             self.climb_retry_at = now
             return
-        if now - self.climb_since < .6 or now < self.climb_retry_at or self.climb_attempts >= 3:
+        if (now - self.climb_since < (.4 if retry_input else .6) or now < self.climb_retry_at
+                or (not retry_input and self.climb_attempts >= 3)):
             return
         can_drop = getattr(self.game, 'can_drop', None)
-        if can_drop is None or can_drop(state) is not True:
+        if not retry_input and (can_drop is None or can_drop(state) is not True):
             return
         self.cancel()
-        if not self.climb_attempts:
-            self.binder(self.game, self.bindings)
+        # Retry both inputs while the player stays on the same ledge.
+        if retry_input and self.climb_attempts % 2:
+            self.keys.set({'drop'})
+            self.action = 'drop'
+            self.player = self.ledge_drop_player = (state['ped'], state['identity'])
+            self.ledge_drop_deadline = now + 12.
+            self.ledge_drop_height = state.get('position', {}).get('z')
+            self.ledge_drop_descending = False
+            self.release_at = now + .35
+            self.result = 'dropping'
+            logger.info('Ledge recovery: requesting drop')
+        elif not self.climb_attempts or retry_input:
+            self.ledge_drop_player = None
+            if self.binder is not None:
+                self.binder(self.game, self.bindings)
             self.keys.set({'jump'})
             self.action = 'climb'
             self.player = (state['ped'], state['identity'])
@@ -281,7 +318,7 @@ class HighJump:
                 self.result = 'climbing'
                 logger.info('Ledge recovery: native pull-up requested')
         self.climb_attempts += 1
-        self.climb_retry_at = now + 1.5
+        self.climb_retry_at = now + (.65 if retry_input else 1.5)
 
     def tick(self, request, state, now, saving=False, auto_climb=False):
         usable = can_control(state) and not saving
@@ -295,6 +332,9 @@ class HighJump:
                 if self.action in ("drop", "climb"):
                     if now >= self.release_at:
                         self.cancel()
+                        if self.action == "drop" and self.climb_attempts:
+                            # Publish a released button even if the controller tick ran late.
+                            self.climb_retry_at = max(self.climb_retry_at, now + .2)
                 elif (
                     state.get('climbing') or (state["in_air"]
                     and not state["standing"]

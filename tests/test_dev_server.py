@@ -383,9 +383,10 @@ class GTAIIIChatIntegrationTests(ChatProtocolContract, ChatFixture):
 
 class GTAVChatIntegrationTests(ChatFixture):
     game = "gta_v"
+    swimming_capabilities = GTA_V_CAPABILITIES
 
     def test_swimming_vote_waits_for_two_minutes_without_a_command_and_cancels_on_land(self):
-        self.state.update(capabilities=GTA_V_CAPABILITIES.report(), in_water=True)
+        self.state.update(capabilities=self.swimming_capabilities.report(), in_water=True)
         self.write("state", self.state)
         bot = self.app.extensions["gtw_bot"]
         for now in range(0, 150, 5):
@@ -403,6 +404,26 @@ class GTAVChatIntegrationTests(ChatFixture):
         self.timer.call_args.args[1]()
         self.assertNotIn("respawn", self.control())
         self.assertIn("Automatic respawn cancelled: player is back on land.", self.client.get("/chat").json["messages"])
+
+
+class GTAIVChatIntegrationTests(GTAVChatIntegrationTests):
+    from games.gta_iv.game import CAPABILITIES as swimming_capabilities
+
+    game = "gta_iv"
+
+    def test_swimming_vote_survives_movement_after_it_starts(self):
+        self.state.update(capabilities=self.swimming_capabilities.report(), in_water=True)
+        bot = self.app.extensions['gtw_bot']
+        for now in range(0, 121, 5):
+            self.state['position'] = dict(x=float(now), y=0., z=0.)
+            self.write('state', self.state)
+            messages = bot.poll_events(include_announcements=False, now=now)
+        self.assertIn('Two minutes swimming', messages[0])
+        self.state['position']['x'] += 20.
+        self.write('state', self.state)
+        self.timer.call_args.args[1]()
+        self.assertEqual(self.control()['respawn']['session'], self.state['session'])
+        self.assertNotIn('proposal', self.control()['respawn'])
 
 
 if __name__ == "__main__":

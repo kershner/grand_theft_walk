@@ -65,7 +65,11 @@ def definition(game, root=ROOT):
 
 
 def component_status(game, directory, root=ROOT):
-    if get_game(game).steam_app_id:
+    if game == "gta_iv":
+        from games.gta_iv.install import component_status as iv_components
+
+        return iv_components(directory)
+    if game == "gta_v":
         from games.gta_v.install import component_status as steam_components
 
         return steam_components(directory)
@@ -209,7 +213,7 @@ def main(argv=None, default_game=None):
     subparsers = parser.add_subparsers(dest="action")
     subparsers.add_parser("status", help="Show all game profiles and readiness")
     inspect = subparsers.add_parser("inspect", help="Inventory a game installation without changing it")
-    inspect.add_argument("game", choices=CLASSIC_GAMES)
+    inspect.add_argument("game", choices=(*CLASSIC_GAMES, "gta_iv"))
     inspect.add_argument("--game-dir", type=Path)
     inspect.add_argument("--output", type=Path)
     for action in ("check", "launch", "test"):

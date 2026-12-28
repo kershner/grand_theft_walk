@@ -202,6 +202,8 @@ class CameraTests(unittest.TestCase):
         self.clip_settings = base + vc.ON_FOOT_NEAR_CLIP_SETTING
         self.mem.write(self.clip_settings, struct.pack("<2f", 0.08, 0.09))
         self.mem.write(PED_ZOOM_INDICATOR, struct.pack("<f", 2))
+        self.mem.write(base + vc.CAMERA_ANCHOR.call, bytes.fromhex("e8 48 c3 ff ff"))
+        self.mem.write(base + vc.CAMERA_ANCHOR.cave, bytes(len(vc.CAMERA_ANCHOR.code(base))))
         self.state = dict(ready=True, foreground=True, paused=False,
                           controls_disabled=False, in_vehicle=False, cutscene=False,
                           health=100, player_state=0)
@@ -216,6 +218,13 @@ class CameraTests(unittest.TestCase):
 
     def selector(self):
         return self.mem.unpack(PED_ZOOM_INDICATOR, "f")[0]
+
+    def test_first_person_enable_installs_position_anchor(self):
+        self.assertTrue(self.camera.apply(True))
+        self.assertEqual(self.selector(), 3)
+        base = self.module["base"]
+        call = base + vc.CAMERA_ANCHOR.call
+        self.assertEqual(call + 5 + self.mem.unpack(call + 1, "i")[0], base + vc.CAMERA_ANCHOR.cave)
 
     def test_attach_preserves_the_configured_on_foot_clip(self):
         self.state["ready"] = False

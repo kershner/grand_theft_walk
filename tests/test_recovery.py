@@ -232,6 +232,59 @@ class RecoveryTests(StateTestCase):
             movement.keys.release.assert_called_once()
             self.state['position']['x'] = 0.
 
+    def test_camera_only_sweep_probes_after_overshooting_and_keeps_clear_course(self):
+        movement = self.movement()
+        movement.pilot.progress_only = True
+        movement.pilot.course = .5
+        movement.turn_backoff = RecoverySweep(0., (0., 0., 0.), 1, phase='turn', headings=1)
+        self.state['camera_heading'] = .8
+        movement.back_up_and_turn(self.state, .1)
+        self.assertEqual(movement.turn_backoff.phase, 'forward')
+        self.assertIn('forward', movement.keys.held)
+
+        self.state['camera_heading'] = 1.1
+        self.state['position'].update(x=-math.sin(.8), y=math.cos(.8))
+        movement.back_up_and_turn(self.state, .5)
+        self.assertEqual(movement.turn_backoff.headings, 1)
+        self.assertIn('forward', movement.keys.held)
+
+        self.state['position'].update(x=-3.1 * math.sin(.8), y=3.1 * math.cos(.8))
+        movement.back_up_and_turn(self.state, 1.1)
+        self.assertIsNone(movement.turn_backoff)
+        self.assertEqual(movement.pilot.course, 1.1)
+        movement.keys.turn.assert_not_called()
+
+    def test_camera_only_sweep_counters_recentering_without_releasing_forward(self):
+        for side in (-1, 1):
+            with self.subTest(side=side):
+                movement = self.movement()
+                movement.pilot.progress_only = True
+                movement.pilot.course = side * .5
+                movement.turn_backoff = RecoverySweep(0., (0., 0., 0.), side, phase='forward', headings=1)
+                self.state['camera_heading'] = side * .2
+                for step in range(20):
+                    movement.back_up_and_turn(self.state, step / 50)
+                    self.assertIn('forward', movement.keys.held)
+                turns = [call.args[0] for call in movement.keys.turn.call_args_list]
+                self.assertTrue(turns)
+                self.assertTrue(all(turn * side < 0 for turn in turns))
+                self.state['camera_heading'] = side * .65
+                movement.back_up_and_turn(self.state, .41)
+                self.assertEqual(len(movement.keys.turn.call_args_list), len(turns))
+
+    def test_camera_only_sweep_starts_walking_before_releasing_turn(self):
+        movement = self.movement()
+        movement.pilot.progress_only = True
+        movement.pilot.course = .5
+        movement.turn_backoff = RecoverySweep(0., (0., 0., 0.), 1, phase='turn', headings=1)
+        self.state['camera_heading'] = .35
+        movement.back_up_and_turn(self.state, .1)
+        self.assertEqual(movement.turn_backoff.phase, 'turn')
+        self.assertIn('forward', movement.keys.held)
+        movement.pilot.water_ahead.return_value = True
+        movement.back_up_and_turn(self.state, .2)
+        self.assertNotIn('forward', movement.keys.held)
+
     def test_recovery_backup_exits_early_only_when_reverse_is_blocked(self):
         for sweep in (False, True):
             for moving in (False, True):

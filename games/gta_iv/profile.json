@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "gta_iv",
+  "title": "GTA IV",
+  "executable": "gtaiv.exe",
+  "install_folder": "Grand Theft Auto IV/GTAIV",
+  "steam_app_id": 12210,
+  "controller_ready": true,
+  "verified_executable": "08759a5516f9837920ea504436236bbab89d0826a8e4d04ff106345177b5345d"
+}

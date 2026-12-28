@@ -431,7 +431,9 @@ class ControllerRespawnTests(StateTestCase):
     def test_standing_player_starts_vote_at_one_minute_despite_small_recovery_moves(self):
         controller, state = self.stationary_controller()
         for now in range(60):
-            state['position']['x'] = 2. if now % 20 < 3 else 0.
+            recovering = 0 < now % 20 < 3
+            controller.movement.jump_action = object() if recovering else None
+            state['position']['x'] = 5. if recovering else 0.
             state['heading'] = now * .1
             self.assertIsNone(controller.automatic_respawn(state, now))
         self.assertIsNotNone(controller.automatic_respawn(state, 60))

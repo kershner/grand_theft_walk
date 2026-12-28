@@ -13,6 +13,7 @@ from core.classic import (
     read_text_table,
     valid_save,
 )
+from core.classic_camera import CameraAnchor
 from core.controls import JUMP_SPEED, bind_action_key, can_control, random_hospital
 from core.files import sha256
 from core.navigation import Node, PedestrianGraph
@@ -522,6 +523,8 @@ PED_ZOOM_INDICATOR = 0x7E4688 + 0x164
 CONTROL_METHOD = MENU + 0x5B
 MOUSE_THIRD_PERSON = 0xA10B4C
 ACTIVE = 0x1D2EA6
+CAMERA_ANCHOR = CameraAnchor(0x8B63, 0x4EB0, 0x23C50, PLAYER_INFO,
+                            0x3AC, 0x14C, 0x244, 0x24C, 0x78, 0x974B2C, 0xA10AFB)
 
 
 def initialize_camera_near_clip(memory, module):
@@ -555,6 +558,7 @@ class FirstPersonCamera:
         self.mem = memory
         self.bound = self.original = self.last_written = None
         self.error = None
+        self.anchor_module = None
         self.input_changes = RuntimeChanges(memory)
 
     def apply(self, enabled, rotate_player=True):
@@ -575,6 +579,9 @@ class FirstPersonCamera:
                 self.bound = module
             if not can_control(Game(self.mem, zones=[]).snapshot()):
                 return False
+            if enabled and self.anchor_module != module:
+                CAMERA_ANCHOR.install(self.mem, module)
+                self.anchor_module = module
             current = self.mem.unpack(PED_ZOOM_INDICATOR, "f")[0]
             if not math.isfinite(current) or current not in (0, 1, 2, 3, 4):
                 raise RuntimeError("Invalid native camera selector")

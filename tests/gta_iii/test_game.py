@@ -173,6 +173,23 @@ class CameraBindingTests(unittest.TestCase):
             self.assertIsNone(camera.error)
         self.assertEqual(mem.read(address + 6, 4), struct.pack("<f", 0.5))
 
+    def test_camera_anchor_validates_and_redirects_the_pinned_getter(self):
+        mem, module, _ = self.camera_memory()
+        anchor = iii.CAMERA_ANCHOR
+        base = module["base"]
+        call = base + anchor.call
+        mem.write(call, bytes.fromhex("e8 83 e8 ff ff"))
+        mem.write(base + anchor.cave, bytes(len(anchor.code(base))))
+        anchor.install(mem, module)
+        self.assertEqual(mem.read(base + anchor.cave, len(anchor.code(base))), anchor.code(base))
+        self.assertEqual(call + 5 + mem.unpack(call + 1, "i")[0], base + anchor.cave)
+        with patch.object(mem, "write_code") as write:
+            anchor.install(mem, module)
+            write.assert_not_called()
+        mem.write(base + anchor.cave, b"\xcc")
+        with self.assertRaisesRegex(RuntimeError, "anchor instruction or padding"):
+            anchor.install(mem, module)
+
     def test_unpinned_module_is_rejected_before_memory_changes(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "unknown.asi"

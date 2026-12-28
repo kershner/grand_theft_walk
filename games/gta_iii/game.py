@@ -12,6 +12,7 @@ from core.classic import (
     read_text_table,
     valid_save,
 )
+from core.classic_camera import CameraAnchor
 from core.controls import JUMP_SPEED, bind_action_key, can_control, random_hospital
 from core.files import sha256
 from core.navigation import Node, PedestrianGraph
@@ -317,6 +318,8 @@ CAMERA_NEAR_CLIP_INSTRUCTION = 0x3F81
 CAMERA_NEAR_CLIP_PREFIX = b"\xc7\x80\x80\x00\x00\x00"
 CAMERA_NEAR_CLIP = struct.pack("<f", 0.5)
 PED_ZOOM_INDICATOR = CAMERA + 0x160
+CAMERA_ANCHOR = CameraAnchor(0x3D58, 0x25E0, 0x460B0, PLAYER_INFO,
+                            0x314, 0x154, 0x224, 0x22C, 0x80, 0x885AF8)
 
 
 def fix_camera_near_clip(memory, module):
@@ -363,6 +366,7 @@ class FirstPersonCamera:
         self.bound = self.original = None
         self.phase = None
         self.error = None
+        self.anchor_module = None
 
     def apply(self, enabled, rotate_player=True):
         try:
@@ -378,6 +382,9 @@ class FirstPersonCamera:
                 self.original = self.phase = None
             if not can_control(Game(self.mem, zones=[]).snapshot()):
                 return False
+            if enabled and self.anchor_module != module:
+                CAMERA_ANCHOR.install(self.mem, module)
+                self.anchor_module = module
             active = self.mem.byte(module["base"] + CAMERA_ACTIVE)
             if active not in (0, 1):
                 raise RuntimeError("Invalid first person state")
