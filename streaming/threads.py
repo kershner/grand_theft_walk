@@ -6,6 +6,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 import json
 import secrets
+import subprocess
+import sys
 import time
 import webbrowser
 
@@ -46,7 +48,22 @@ def _request(method: str, url: str, operation: str, **kwargs) -> dict:
     except requests.RequestException as error:
         raise ThreadsError(f"{operation} failed ({type(error).__name__})") from None
     if not response.ok:
-        raise ThreadsError(f"{operation} failed (HTTP {response.status_code})")
+        failure = f"{operation} failed (HTTP {response.status_code})"
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+        if isinstance(payload, dict):
+            error = payload.get("error", payload)
+            if isinstance(error, dict):
+                message = error.get("message") or error.get("error_description")
+                if isinstance(message, str):
+                    for fields in (kwargs.get("data", {}), kwargs.get("params", {})):
+                        for name in ("client_secret", "code", "access_token"):
+                            if fields.get(name):
+                                message = message.replace(fields[name], "[redacted]")
+                    failure += f": {' '.join(message.split())}"
+        raise ThreadsError(failure)
     try:
         return response.json()
     except ValueError:
@@ -58,9 +75,18 @@ def _prompt_credentials() -> dict:
     existing_id = str(existing.get("app_id") or "").strip()
     prompt = f"Threads App ID [{existing_id}]: " if existing_id else "Threads App ID: "
     app_id = input(prompt).strip() or existing_id
-    app_secret = getpass("Threads App Secret: ").strip()
-    if not app_secret:
-        app_secret = str(existing.get("app_secret") or "").strip()
+    saved_secret = str(existing.get("app_secret") or "").strip()
+    if sys.platform == "win32":
+        secret_prompt = "Threads App Secret (Enter to read clipboard"
+        if saved_secret:
+            secret_prompt += ", :saved to reuse saved secret"
+        app_secret = getpass(f"{secret_prompt}): ").strip()
+        if app_secret in ("", "\\"):
+            app_secret = _read_windows_clipboard().strip()
+        elif app_secret == ":saved" and saved_secret:
+            app_secret = saved_secret
+    else:
+        app_secret = getpass("Threads App Secret: ").strip() or saved_secret
     if not app_id or not app_secret:
         raise ThreadsError("Both the Threads App ID and App Secret are required")
     credentials = {"app_id": app_id, "app_secret": app_secret}
@@ -91,10 +117,16 @@ def _save_token(payload: dict, user_id: str | int | None = None) -> dict:
 
 
 def _callback_code(redirected_url: str, state: str) -> str:
-    callback = urlparse(redirected_url)
+    redirected_url = redirected_url.strip().strip('"\'').strip()
+    if not redirected_url or redirected_url == "\\":
+        raise ThreadsError("No callback URL was pasted. Copy the browser address with Ctrl+L, then Ctrl+C.")
+    try:
+        callback = urlparse(redirected_url)
+    except ValueError:
+        raise ThreadsError("The pasted callback URL is malformed. Copy the complete browser address.") from None
     expected = urlparse(REDIRECT_URI)
     if (callback.scheme, callback.netloc, callback.path) != (expected.scheme, expected.netloc, expected.path):
-        raise ThreadsError("Copy the full localhost URL from the browser after approving Threads access.")
+        raise ThreadsError(f"The callback URL must start with {REDIRECT_URI}? Follow the browser redirect after approval.")
     params = parse_qs(callback.query)
     codes = params.get("code", [])
     if not codes:
@@ -110,8 +142,46 @@ def _callback_code(redirected_url: str, state: str) -> str:
     return codes[0]
 
 
-def authorize() -> None:
-    credentials = _prompt_credentials()
+def _prompt_callback() -> str:
+    if sys.platform != "win32":
+        return getpass("\nRedirected URL: ")
+
+    print("On Windows, you can press Enter with a blank prompt to read the copied URL.")
+    redirected_url = getpass("\nRedirected URL (Enter to read clipboard): ")
+    if redirected_url.strip() not in ("", "\\"):
+        return redirected_url
+    return _read_windows_clipboard()
+
+
+def _read_windows_clipboard() -> str:
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise ThreadsError("Could not read the Windows clipboard. Try pasting with right-click at the prompt.") from None
+    return result.stdout
+
+
+def authorize(use_saved_credentials: bool = False) -> None:
+    if use_saved_credentials:
+        try:
+            saved = _read_json(CREDENTIALS_FILE)
+        except (OSError, ValueError):
+            raise ThreadsError(f"Could not read valid JSON from {CREDENTIALS_FILE.name}.") from None
+        if not isinstance(saved, dict) or not all(
+            isinstance(saved.get(key), str) and saved[key].strip()
+            for key in ("app_id", "app_secret")
+        ):
+            raise ThreadsError(f"Set app_id and app_secret to non-empty strings in {CREDENTIALS_FILE.name}.")
+        credentials = {key: saved[key].strip() for key in ("app_id", "app_secret")}
+    else:
+        credentials = _prompt_credentials()
     state = secrets.token_urlsafe(24)
     query = urlencode({
         "client_id": credentials["app_id"],
@@ -123,10 +193,12 @@ def authorize() -> None:
     authorization_url = f"https://threads.com/oauth/authorize?{query}"
 
     print("\nOpening Threads authorization in your browser.")
+    print(f"The redirect URI registered in Meta must be {REDIRECT_URI}")
     print("After approval, localhost may show a connection or certificate error.")
-    print("Copy the complete URL from the browser address bar and paste it below.\n")
+    print("Copy the full address after approval, including ?code=… and &state=….")
+    print("Paste it at the hidden prompt and press Enter. The pasted text won't appear.\n")
     webbrowser.open(authorization_url)
-    code = _callback_code(getpass("\nRedirected URL: ").strip(), state)
+    code = _callback_code(_prompt_callback(), state)
 
     short_lived = _request(
         "POST",
@@ -232,10 +304,13 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Grand Theft Walk Threads integration")
     parser.add_argument("command", choices=("authorize", "status", "verify"))
+    parser.add_argument("--use-saved-credentials", action="store_true", help="Read Threads credentials from threads_credentials.json when authorizing")
     args = parser.parse_args()
+    if args.use_saved_credentials and args.command != "authorize":
+        parser.error("--use-saved-credentials requires authorize")
     try:
         if args.command == "authorize":
-            authorize()
+            authorize(use_saved_credentials=args.use_saved_credentials)
         elif args.command == "verify":
             tokens = _fresh_tokens()
             profile = _request(

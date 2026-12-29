@@ -74,8 +74,14 @@ def limit_text(text, limit):
 
 
 def bluesky_post(settings, video, text, alt_text):
-    def post(endpoint, **kwargs):
-        response = requests.post(BLUESKY + endpoint, timeout=60, **kwargs)
+    def post(endpoint, *, attempts=1, **kwargs):
+        for attempt in range(attempts):
+            response = requests.post(BLUESKY + endpoint, timeout=60, **kwargs)
+            if response.status_code not in (502, 503, 504) or attempt + 1 == attempts:
+                break
+            delay = 2 ** (attempt + 1)
+            logger.warning("Bluesky %s returned HTTP %s. Retrying in %ss.", endpoint, response.status_code, delay)
+            time.sleep(delay)
         if not response.ok:
             raise RuntimeError(f"Bluesky {endpoint} failed (HTTP {response.status_code})")
         return response.json()
@@ -84,7 +90,10 @@ def bluesky_post(settings, video, text, alt_text):
         "identifier": settings["bluesky_handle"], "password": settings["bluesky_app_password"],
     })
     auth = {"Authorization": f"Bearer {session['accessJwt']}"}
-    blob = post("com.atproto.repo.uploadBlob", headers={**auth, "Content-Type": "video/mp4"}, data=video)["blob"]
+    blob = post(
+        "com.atproto.repo.uploadBlob", attempts=3,
+        headers={**auth, "Content-Type": "video/mp4"}, data=video,
+    )["blob"]
     published = post("com.atproto.repo.createRecord", headers=auth, json={
         "repo": session["did"],
         "collection": "app.bsky.feed.post",
@@ -93,7 +102,12 @@ def bluesky_post(settings, video, text, alt_text):
             "text": limit_text(text, 300),
             "createdAt": datetime.now().astimezone().isoformat(),
             "langs": ["en"],
-            "embed": {"$type": "app.bsky.embed.video", "video": blob, "alt": alt_text},
+            "embed": {
+                "$type": "app.bsky.embed.video",
+                "video": blob,
+                "alt": alt_text,
+                "aspectRatio": {"width": 16, "height": 9},
+            },
         },
     })
     post_key = published["uri"].rsplit("/", 1)[-1]
