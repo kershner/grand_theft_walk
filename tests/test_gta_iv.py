@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from chat.bot import location_text
 from core.controls import HighJump
 from core.controller import Controller, NO_PROGRESS_SECONDS
+from core.runtime import control_request
 from core.terrain import WalkingPilot
 from games.gta_iv import game as gta_iv
 from games.gta_iv.game import (
@@ -111,6 +112,18 @@ class GTAIVNavigationTests(unittest.TestCase):
         hanging = dict(state, standing=False, in_air=True, vertical_speed=0.)
         for now in range(NO_PROGRESS_SECONDS + 1):
             self.assertIsNone(controller.automatic_respawn(hanging, now))
+
+    def test_manual_and_recovery_high_jumps_use_the_same_input(self):
+        state = dict(ready=True, foreground=True, paused=False, controls_disabled=False,
+                     in_vehicle=False, health=200, player_state=0, ped=1, identity="Niko",
+                     standing=True, in_air=False)
+        for recovery in (False, True):
+            with self.subTest(recovery=recovery):
+                jump = HighJump(Game(SimpleNamespace(foreground=lambda: True)), {}, binder=None)
+                jump.keys = Mock()
+                jump.tick(dict(control_request(), recovery=recovery), state, 0.)
+                jump.keys.set.assert_called_once_with({'recovery_jump'})
+                self.assertEqual(jump.release_at, .3)
 
     def test_stationary_airborne_player_gets_normal_pull_up_input(self):
         jump = HighJump(Game(SimpleNamespace(foreground=lambda: True)), {}, binder=None)

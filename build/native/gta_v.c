@@ -327,7 +327,7 @@ static void update_input(const WorldState *world, DWORD now) {
     }
     if (normal_fallback || recovery_jump || jump) {
         CALL(0x0AE4086104E067B1, world->ped, 1, !normal_fallback, 0);  /* TASK_JUMP */
-        if (recovery_jump || jump) {
+        if (recovery_jump) {
             high_jump_ped = world->ped;
             high_jump_started = now;
         }

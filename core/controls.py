@@ -232,9 +232,9 @@ class HighJump:
         self.game = game
         self.bindings = bindings
         self.binder = binder
-        self.recovery_key = getattr(type(game), 'RECOVERY_JUMP_KEY', 'jump')
+        self.high_key = getattr(type(game), 'RECOVERY_JUMP_KEY', 'jump')
         self.normal_key = getattr(type(game), 'NORMAL_JUMP_KEY', 'jump')
-        bindings_by_action = {"jump": "space", "drop": "f", self.recovery_key: "space", self.normal_key: "space"}
+        bindings_by_action = {"jump": "space", "drop": "f", self.high_key: "space", self.normal_key: "space"}
         bindings_by_action['drop'] = getattr(type(game), 'LEDGE_DROP_KEY', bindings_by_action['drop'])
         self.keys = Keys(bindings_by_action, focused=game.mem.foreground)
         self.last_request = None
@@ -376,13 +376,13 @@ class HighJump:
         if self.binder is not None:
             self.binder(self.game, self.bindings)
         key, press_seconds = action, .12
-        if action == 'jump' and request.get('recovery'):
-            if request.get('normal'):
+        if action == 'jump':
+            if request.get('recovery') and request.get('normal'):
                 action = 'normal_jump'
                 key = self.normal_key
                 press_seconds = getattr(type(self.game), 'NORMAL_JUMP_PRESS_SECONDS', .12)
             else:
-                key = self.recovery_key
+                key = self.high_key
                 press_seconds = getattr(type(self.game), 'RECOVERY_JUMP_PRESS_SECONDS', .12)
         self.action = action
         self.keys.set({key})
