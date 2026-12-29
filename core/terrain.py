@@ -304,6 +304,8 @@ class WalkingPilot:
         self.request_jump = False
         self.loop_routes = deque(maxlen=3)
         self.loop_failures = deque(maxlen=192)
+        self.stall_loop_failures = deque(maxlen=192)
+        self.last_stall_loop_escape = float('-inf')
         self.loop_respawn = False
         self.blocked_forward_position = None
         self.restore_probe = self.water_probe = None
@@ -463,8 +465,6 @@ class WalkingPilot:
         self.route_cells[self.route_cell(position)].append(row)
         if self.history and self.history_session:
             self.record_sample(row)
-        if self.progress_only:
-            return False
         cx, cy, cz = self.route_cell(position)
         matches = []
         for x in range(cx - 1, cx + 2):
@@ -505,6 +505,8 @@ class WalkingPilot:
     def reset_loop_confirmation(self):
         self.loop_routes.clear()
         self.loop_failures.clear()
+        self.stall_loop_failures.clear()
+        self.last_stall_loop_escape = float('-inf')
         self.loop_respawn = False
 
     def confirm_loop(self, kind, position, facing, now):
@@ -540,6 +542,7 @@ class WalkingPilot:
             if self.history and self.history_session:
                 self.history.event('loop_confirmed', dict(kind=kind, position=position,
                     seconds=now - events[0][0], events=len(events), returns=len(returns)))
+        return len(returns) >= 3
 
     def replan_if_looping(self, position, facing, now):
         """Detect revisited ground and confinement using active walking time."""
@@ -550,7 +553,7 @@ class WalkingPilot:
         step = math.dist(position, previous[1]) if previous else 0.
         if elapsed < 0 or elapsed > 2 or step > 20:
             self.journey.clear()  # Pauses/teleports are not walked connections.
-            self.clear_route_history()
+            self.clear_route_history(reset_loop=elapsed < 0 or step > 20)
             previous = None
         else:
             self.journey_time += elapsed
@@ -559,6 +562,8 @@ class WalkingPilot:
             if math.dist(position[:2], origin[:2]) > 60:
                 self.loop_failures.clear()
                 self.loop_respawn = False
+        if self.stall_loop_failures and math.dist(position, self.stall_loop_failures[0][1]) > 20:
+            self.stall_loop_failures.clear()
         if previous and self.journey_time - previous[0] < .5:
             return False
         self.journey_distance += step if previous else 0.
@@ -566,18 +571,43 @@ class WalkingPilot:
         while self.journey and self.journey_time - self.journey[0][0] > 180:
             self.journey.popleft()
         loop = self.repeated_route(position)
-        if self.progress_only:
-            return False
         if loop:
-            self.confirm_loop('route', position, facing, now)
-            loop = (self.journey_time - self.last_route_change_time >= 60
+            confirmed = self.confirm_loop('route', position, facing, now)
+            loop = ((not self.progress_only or confirmed)
+                    and self.journey_time - self.last_route_change_time >= 60
                     and self.journey_distance - self.last_route_change_distance >= 120)
-        recent = [row for row in self.journey if self.journey_time - row[0] <= 60]
-        confined = (self.journey_time - recent[0][0] >= 60
-                    and all(math.dist(position[:2], point[:2]) < 12
-                            for _, point, _ in recent))
+        confined = False
+        if not self.progress_only:
+            recent = [row for row in self.journey if self.journey_time - row[0] <= 60]
+            confined = (self.journey_time - recent[0][0] >= 60
+                        and all(math.dist(position[:2], point[:2]) < 12
+                                for _, point, _ in recent))
         if not loop and not confined:
             return False
+        reason = 'repeated route' if loop else 'confined for 60 seconds'
+        return self.abandon_course(position, facing, now, reason, short_recovery_angle())
+
+    def escape_stall_loop(self, position, facing, now):
+        """Look for sustained recovery attempts clustered on the same ground."""
+        failures = self.stall_loop_failures
+        while failures and not 0 <= now - failures[0][0] <= 180:
+            failures.popleft()
+        if not failures or math.dist(position, failures[0][1]) > 12:
+            failures.clear()
+        if failures and now - failures[-1][0] < 2:
+            return False
+        failures.append((now, position))
+        if (len(failures) < 12 or now - failures[0][0] < 60
+                or now - self.last_stall_loop_escape < 60):
+            return False
+        self.last_stall_loop_escape = now
+        if self.history and self.history_session:
+            self.history.event('loop_confirmed', dict(kind='stall', position=position,
+                seconds=now - failures[0][0], events=len(failures)))
+        # Small turns have already failed here. Try a course across the old trail.
+        return self.abandon_course(position, facing, now, 'repeated stalls in the same area', math.pi / 2)
+
+    def abandon_course(self, position, facing, now, reason, turn):
         self.abandoned_courses.append((position, self.forward_heading, self.journey_time))
         self.abandoned_courses = deque(
             (item for item in self.abandoned_courses if self.journey_time - item[2] < 1800),
@@ -599,23 +629,20 @@ class WalkingPilot:
                       for origin, heading, when in self.water_encounters)
             return (wet, failed >= 50, round(retracing + failed, 3))
 
-        # Revisited paths use the same small adjustment as ordinary recovery.
-        # Leave further obstacle handling to movement feedback, without a
-        # separate right-angle or reversal fallback.
-        turn = short_recovery_angle()
         candidates = [facing + side * turn for side in (-1, 1)]
         ranked = [(score(bearing), bearing) for bearing in candidates]
         self.course = self.forward_heading = min(ranked)[1]
         self.route_changes += 1
         self.turns += 1
-        self.route_change_reason = 'repeated route' if loop else 'confined for 60 seconds'
+        self.route_change_reason = reason
         if self.history and self.history_session:
             self.history.event('route_abandoned', {
                 'reason': self.route_change_reason, 'position': position,
                 'old_heading': self.abandoned_courses[-1][1], 'new_heading': self.forward_heading,
                 'facing': facing, 'candidates': ranked, 'matched_route': self.repeat_match,
                 'repeated_distance': self.repeated_distance,
-                'match_span': self.journey_distance - self.repeat_started_distance if loop else 0,
+                'match_span': (self.journey_distance - self.repeat_started_distance
+                               if reason == 'repeated route' else 0),
                 'history_points': len(self.route_history), 'active_time': self.journey_time,
                 'walked': self.journey_distance})
         self.wall_following = False
@@ -629,6 +656,7 @@ class WalkingPilot:
         self.episode = RecoveryEpisode(position, self.course, self.journey_time)
         self.phase = 'detouring'
         self.attempts = 0
+        self.request_jump = False
         self.distance_since_recovery = 0.
         return True
 
@@ -1066,7 +1094,11 @@ class WalkingPilot:
             if recovered:
                 self.complete_recovery(position)
         status = None
-        if event:
+        if event == 'blocked' and not in_water and self.escape_stall_loop(position, facing, now):
+            self.stalls += 1
+            self.walking_speed.pause()
+            replanned = True
+        elif event:
             status = self.recover(position, facing, now, event, can_jump and not in_water)
         if self.water_escape:
             self.dry_escape(position, now)
@@ -1137,6 +1169,7 @@ class WalkingPilot:
                 'loop_evidence_seconds': (self.loop_failures[-1][0] - self.loop_failures[0][0]
                                           if self.loop_failures else 0.),
                 'loop_route_confirmations': len(self.loop_routes),
+                'stall_loop_events': len(self.stall_loop_failures),
                 'walking_speed': self.walking_speed.speed, 'normal_speed': self.walking_speed.expected,
                 'slow_turns': self.slow_turns,
                 'sliding_turns': self.sliding_turns,

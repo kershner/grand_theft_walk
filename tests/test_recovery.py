@@ -8,9 +8,15 @@ from core.controller import JumpAction, RecoverySweep, Walking
 from core.files import NavigationHistory
 from core.navigation import Node, PedestrianGraph, RecoveryEpisode, angle_delta
 from core.terrain import TerrainProbe, WalkingPilot
+from games.gta_iii import game as gta_iii
+from games.gta_iv import game as gta_iv
+from games.gta_v import game as gta_v
+from games.san_andreas import game as san_andreas
+from games.vice_city import game as vice_city
 from games.gta_iv.game import RECOVERY_TUNING as GTA_IV_RECOVERY_TUNING
 from games.gta_v.game import RECOVERY_TUNING as GTA_V_RECOVERY_TUNING
 from games.gta_v.game import TURN_ALIGNMENT as GTA_V_TURN_ALIGNMENT
+from games.vice_city.game import RECOVERY_TUNING as VICE_CITY_RECOVERY_TUNING
 
 
 import tests.test_movement as movement_tests
@@ -352,6 +358,23 @@ class RecoveryTests(StateTestCase):
         movement.jump_motion(self.state, 1.)
         self.assertEqual(action.phase, 'approach')
 
+    def test_sweep_keeps_a_heading_with_slow_forward_progress(self):
+        for tuning in ({}, VICE_CITY_RECOVERY_TUNING, GTA_IV_RECOVERY_TUNING, GTA_V_RECOVERY_TUNING):
+            with self.subTest(tuning=tuning):
+                movement = self.movement(**tuning)
+                self.state.update(heading=0., camera_heading=0.)
+                movement.pilot.course = 0.
+                action = movement.turn_backoff = RecoverySweep(
+                    0., (0., 0., 0.), 1, phase='forward', headings=1)
+                for frame in range(61):
+                    self.state['position']['y'] = frame / 20
+                    movement.back_up_and_turn(self.state, frame * .08)
+                    if frame < 60:
+                        self.assertEqual((action.phase, action.headings), ('forward', 1))
+                        self.assertIn('forward', movement.keys.held)
+                self.assertIsNone(movement.turn_backoff)
+                self.assertEqual(movement.pilot.phase, 'walking')
+
     def test_gta_iv_sweep_moves_on_sooner_when_forward_progress_stops(self):
         movement = self.movement(**GTA_IV_RECOVERY_TUNING)
         self.state.update(heading=0., camera_heading=0.)
@@ -667,6 +690,40 @@ class RecoveryTests(StateTestCase):
         pilot.replan_if_looping((0., 0., 0.), 0., 0.)
         self.assertTrue(20 <= abs(math.degrees(angle_delta(pilot.course, 0.))) <= 40)
 
+    def test_clustered_stalls_across_recovery_jumps_trigger_a_turn(self):
+        for backend in (gta_iii, vice_city, san_andreas, gta_iv, gta_v):
+            with self.subTest(game=backend.__package__):
+                self.check_stall_loop(backend)
+
+    def check_stall_loop(self, backend):
+        for advancing in (False, True):
+            with self.subTest(advancing=advancing):
+                movement = self.movement(**getattr(backend, 'RECOVERY_TUNING', {}))
+                movement.turn_alignment = getattr(backend, 'TURN_ALIGNMENT', (.65, 1.))
+                if hasattr(backend, 'make_terrain'):
+                    movement.terrain = backend.make_terrain(None)
+                    movement.pilot = WalkingPilot(movement.terrain, sweep_attempt=movement.sweep_attempt)
+                    movement.pilot.water_ahead = Mock(return_value=False)
+                pilot = movement.pilot
+                pilot.walking_speed.motion = Mock(return_value='blocked')
+                origin = self.state['position']['y']
+                facing = self.state['heading']
+                for attempt in range(13):
+                    now = attempt * 5.
+                    self.state['position']['y'] = origin + (attempt * 3 if advancing else attempt % 3)
+                    if not advancing and attempt == 12:
+                        self.tick(movement, now)
+                        self.assertEqual(pilot.route_change_reason, 'repeated stalls in the same area')
+                        self.assertAlmostEqual(abs(angle_delta(pilot.course, facing)), math.pi / 2)
+                        self.assertFalse(pilot.request_jump)
+                        self.assertTrue(movement.aligning)
+                    else:
+                        pilot.tick(self.state, now, can_jump=True)
+                        self.assertEqual(pilot.route_changes, 0)
+                        movement.jump_action = JumpAction('failed', recovery=True)
+                        movement.finish_jump(self.state, now + 1)
+                self.state['position']['y'] = origin
+
     def test_circling_does_not_complete_an_episode_and_useful_motion_does(self):
         episode = RecoveryEpisode((0., 0., 0.), 0., 0.)
         for frame in range(101):
@@ -698,8 +755,14 @@ class RecoveryTests(StateTestCase):
 
 
     def test_ordered_overlap_detects_repeated_route_but_ignores_crossings_and_other_levels(self):
+        for backend in (gta_iii, vice_city, san_andreas, gta_iv, gta_v):
+            with self.subTest(game=backend.__package__):
+                factory = getattr(backend, 'make_terrain', None)
+                self.check_ordered_overlap(factory(None) if factory else self.terrain)
+
+    def check_ordered_overlap(self, terrain):
         for kind in ('repeat', 'crossing', 'opposite', 'bridge'):
-            pilot = WalkingPilot(self.terrain)
+            pilot = WalkingPilot(terrain)
             pilot.course = pilot.forward_heading = 0.
             for step in range(51):
                 pilot.journey_time = pilot.journey_distance = step * 2.
@@ -723,6 +786,28 @@ class RecoveryTests(StateTestCase):
         pilot.pause(2.)
         pilot.replan_if_looping((0., 10., 0.), 0., 100.)
         self.assertEqual(pilot.journey_distance, before)
+
+    def test_progress_only_walking_replans_on_repeated_routes_but_not_confinement(self):
+        for backend in (gta_iv, gta_v):
+            with self.subTest(game=backend.__package__):
+                pilot = WalkingPilot(backend.make_terrain(None))
+                pilot.course = pilot.forward_heading = 0.
+                for now in range(61):
+                    self.assertFalse(pilot.replan_if_looping((0., 0., 0.), 0., now))
+                for step in range(1, 51):
+                    pilot.replan_if_looping((0., step * 2., 0.), 0., 60 + step)
+                for lap in range(3):
+                    start = 111 + lap * 251
+                    pilot.pause(start, reset_loop=False)
+                    pilot.clear_route_history(reset_loop=False)
+                    pilot.journey_time += 200
+                    pilot.journey_distance += 200
+                    for step in range(51):
+                        changed = pilot.replan_if_looping((0., step * 2., 0.), 0., start + step)
+                        if changed:
+                            break
+                    self.assertEqual(changed, lap == 2)
+                self.assertEqual(pilot.route_change_reason, 'repeated route')
 
 
     def test_shoreline_corner_retires_wet_heading_and_escapes_on_dry_ground(self):

@@ -42,7 +42,7 @@ TURN_ALIGNMENT = (.14, .23)
 MANUAL_TURN_MULTIPLIER = 3
 LOOK_STEP_MULTIPLIER = 3
 RECOVERY_TUNING = dict(jump_backup_distance=2.5, sweep_probe_seconds=.47,
-                       sweep_probe_progress=.25, sweep_acceleration=200,
+                       sweep_probe_progress=.20, sweep_acceleration=200,
                        sweep_attempt=2, sweep_headings=6)
 
 

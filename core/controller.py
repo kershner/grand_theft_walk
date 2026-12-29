@@ -88,7 +88,7 @@ class Walking:
     def __init__(self, graph=None, navigation_error=None, focused=None, bindings=None,
                  turn_multiplier=1, exploration_path=None, seconds_per_step=SECONDS_PER_STEP,
                  turn_alignment=(.65, 1.), *, manual_turn_multiplier=None,
-                 jump_backup_distance=1.3, sweep_probe_seconds=.65, sweep_probe_progress=.65,
+                 jump_backup_distance=1.3, sweep_probe_seconds=.65, sweep_probe_progress=.35,
                  sweep_acceleration=320, sweep_attempt=RECOVERY_STEPS, sweep_headings=SWEEP_HEADINGS,
                  first_person_sweep_offsets=()):
         bindings = bindings if bindings is not None else {"forward": "w", "back": "s", "walk": "f2"}

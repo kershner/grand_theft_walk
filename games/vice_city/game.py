@@ -29,6 +29,7 @@ WALK_KEYS = {"forward": "w", "back": "s"}
 TURN_MULTIPLIER = 2
 LOOK_MULTIPLIER = -2
 WALK_SPEED_MULTIPLIER = 1.0
+RECOVERY_TUNING = dict(sweep_probe_seconds=.85, sweep_probe_progress=.35)
 JUMP_ACTION = 11
 JUMP_KEY = 32  # Space; avoid the game's hardcoded replay shortcuts.
 
