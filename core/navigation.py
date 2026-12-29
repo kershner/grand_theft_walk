@@ -174,7 +174,7 @@ class WalkingSpeed:
     """Measure sustained ground speed without counting pauses or large jumps."""
 
     MIN_NORMAL_SPEED = .65
-    STALL_SECONDS = 2.
+    STALL_SECONDS = 1.05
     # Preserve the minimum progress rate when the stall window changes.
     STALL_PROGRESS = .26 * STALL_SECONDS
 

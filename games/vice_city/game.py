@@ -13,7 +13,6 @@ from core.classic import (
     read_text_table,
     valid_save,
 )
-from core.classic_camera import CameraAnchor
 from core.controls import JUMP_SPEED, bind_action_key, can_control, random_hospital
 from core.files import sha256
 from core.navigation import Node, PedestrianGraph
@@ -523,12 +522,6 @@ PED_ZOOM_INDICATOR = 0x7E4688 + 0x164
 CONTROL_METHOD = MENU + 0x5B
 MOUSE_THIRD_PERSON = 0xA10B4C
 ACTIVE = 0x1D2EA6
-# All calls that apply a first-person matrix to the game camera.
-CAMERA_ANCHOR = CameraAnchor(0x8A79, 0x5080, 0x23CF0, PLAYER_INFO,
-                            0x3AC, 0x14C, 0x244, 0x24C, 0x78, 0x974B2C, 0x1D2F58, 0x1D2F60,
-                            player_index=0xA10AFB,
-                            matrix_calls=(0x6B6D, 0x8A79, 0x8A8C, 0x8A9F, 0x8C3D),
-                            swapped_axes_mode=0x1D2EA4)
 
 
 def initialize_camera_near_clip(memory, module):
@@ -544,17 +537,19 @@ def initialize_camera_near_clip(memory, module):
                 or memory.read(base + LEGACY_ON_FOOT_NEAR_CLIP_CONSTANT, 4) != struct.pack("<f", 0.3)):
             raise RuntimeError("Unexpected Vice City first-person near clip instruction or constant")
 
-    # A zero-filled FirstPerson.cfg supplies a zero near plane, which
-    # collapses the depth projection and leaves most of the geometry missing.
+    repair_camera_near_clip_settings(memory, base)
+    if instruction == opcode + legacy:
+        memory.write_code(address + len(opcode), setting)
+        logger.info("Vice City on-foot first-person near clip restored to the mod setting.")
+
+
+def repair_camera_near_clip_settings(memory, base):
+    # A config reload can replace the near planes after the initial attach.
     clips = memory.unpack(base + ON_FOOT_NEAR_CLIP_SETTING, "2f")
     for offset, clip in zip((ON_FOOT_NEAR_CLIP_SETTING, VEHICLE_NEAR_CLIP_SETTING), clips):
         if not math.isfinite(clip) or clip <= 0:
             memory.write(base + offset, struct.pack("<f", DEFAULT_NEAR_CLIP))
             logger.info("Vice City first-person near clip repaired at mod offset %#x.", offset)
-
-    if instruction == opcode + legacy:
-        memory.write_code(address + len(opcode), setting)
-        logger.info("Vice City on-foot first-person near clip restored to the mod setting.")
 
 
 class FirstPersonCamera:
@@ -562,7 +557,6 @@ class FirstPersonCamera:
         self.mem = memory
         self.bound = self.original = self.last_written = None
         self.error = None
-        self.anchor_module = None
         self.input_changes = RuntimeChanges(memory)
 
     def apply(self, enabled, rotate_player=True):
@@ -581,11 +575,11 @@ class FirstPersonCamera:
                     raise RuntimeError("Invalid first-person camera flag")
                 initialize_camera_near_clip(self.mem, module)
                 self.bound = module
+            if enabled:
+                repair_camera_near_clip_settings(self.mem, module["base"])
             if not can_control(Game(self.mem, zones=[]).snapshot()):
                 return False
-            if enabled and self.anchor_module != module:
-                CAMERA_ANCHOR.install(self.mem, module)
-                self.anchor_module = module
+            # Keep the provider's head-relative position and render matrix.
             current = self.mem.unpack(PED_ZOOM_INDICATOR, "f")[0]
             if not math.isfinite(current) or current not in (0, 1, 2, 3, 4):
                 raise RuntimeError("Invalid native camera selector")

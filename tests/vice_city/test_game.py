@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from games.vice_city import game as vc
+from games.vice_city.launch import CAMERA_CONFIG_SHA256, Startup
 from games.vice_city.game import ACTIVE, CAPABILITIES, CONTROL_ACTIONS, COUNTS, FirstPersonCamera, Game, JUMP_SPEED, OBJECT_POOL, OBJECT_SIZE, PATHS, PED_POOL, PED_ZOOM_INDICATOR, PLAYER_INFO, RuntimeChanges, apply_protection, bind_walk_key
 from tests.fixtures import MemoryFixture
 
@@ -182,6 +183,26 @@ class VehicleRenderingTests(unittest.TestCase):
                 self.mem.write(address, old)
 
 
+class CameraConfigTests(unittest.TestCase):
+    def test_launch_restores_zeroed_camera_config_and_preserves_custom_config(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            config = directory / "FirstPerson.cfg"
+            damaged = bytearray(1320)
+            struct.pack_into("<f", damaged, 8, 0.1)
+            config.write_bytes(damaged)
+
+            Startup.prepare_install(directory)
+            restored = config.read_bytes()
+            self.assertEqual(hashlib.sha256(restored).hexdigest(), CAMERA_CONFIG_SHA256)
+
+            customized = bytearray(restored)
+            struct.pack_into("<f", customized, 4, 0.08)
+            config.write_bytes(customized)
+            Startup.prepare_install(directory)
+            self.assertEqual(config.read_bytes(), customized)
+
+
 class CameraTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -202,10 +223,6 @@ class CameraTests(unittest.TestCase):
         self.clip_settings = base + vc.ON_FOOT_NEAR_CLIP_SETTING
         self.mem.write(self.clip_settings, struct.pack("<2f", 0.08, 0.09))
         self.mem.write(PED_ZOOM_INDICATOR, struct.pack("<f", 2))
-        for call in vc.CAMERA_ANCHOR.matrix_calls:
-            displacement = vc.CAMERA_ANCHOR.getter - call - 5
-            self.mem.write(base + call, b"\xe8" + struct.pack("<i", displacement))
-        self.mem.write(base + vc.CAMERA_ANCHOR.cave, bytes(len(vc.CAMERA_ANCHOR.code(base))))
         self.state = dict(ready=True, foreground=True, paused=False,
                           controls_disabled=False, in_vehicle=False, cutscene=False,
                           health=100, player_state=0)
@@ -221,13 +238,17 @@ class CameraTests(unittest.TestCase):
     def selector(self):
         return self.mem.unpack(PED_ZOOM_INDICATOR, "f")[0]
 
-    def test_first_person_enable_installs_anchor_on_every_render_path(self):
+    def test_first_person_enable_leaves_provider_render_code_intact(self):
+        with patch.object(self.mem, "write_code") as write_code:
+            self.assertTrue(self.camera.apply(True))
+            self.assertEqual(self.selector(), 3)
+            write_code.assert_not_called()
+
+    def test_first_person_repairs_near_clip_after_provider_reload(self):
         self.assertTrue(self.camera.apply(True))
-        self.assertEqual(self.selector(), 3)
-        base = self.module["base"]
-        for offset in vc.CAMERA_ANCHOR.matrix_calls:
-            call = base + offset
-            self.assertEqual(call + 5 + self.mem.unpack(call + 1, "i")[0], base + vc.CAMERA_ANCHOR.cave)
+        self.mem.write(self.clip_settings, struct.pack("<2f", 0, 0.09))
+        self.assertTrue(self.camera.apply(True))
+        self.assertEqual(self.mem.read(self.clip_settings, 8), struct.pack("<2f", 0.1, 0.09))
 
     def test_attach_preserves_the_configured_on_foot_clip(self):
         self.state["ready"] = False

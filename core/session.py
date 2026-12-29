@@ -205,6 +205,9 @@ def launch(game, startup_type, argv=None):
         process = None
         try:
             if external_launch is None:
+                prepare_install = getattr(startup_type, "prepare_install", None)
+                if prepare_install is not None:
+                    prepare_install(exe.parent)
                 configure_window(exe.parent)
                 process = subprocess.Popen([str(exe)], cwd=str(exe.parent))
             else:

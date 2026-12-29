@@ -1040,7 +1040,7 @@ class WalkingPilot:
             wall_following=self.wall_following)
         # Alignment releases forward input, so the commanded-motion detector
         # cannot see a player wedged against garage geometry. Give ordinary
-        # turns six seconds, then use the same recovery cycle as a
+        # turns 2.6 seconds, then use the same recovery cycle as a
         # walking stall. Heading changes alone are not physical progress.
         if not self.progress_only and not aligned and monitoring:
             previous = self.alignment_stall
@@ -1048,7 +1048,7 @@ class WalkingPilot:
                     or math.dist(motion_position, previous[2]) >= .65):
                 previous = (now, now, motion_position)
             self.alignment_stall = (previous[0], now, previous[2])
-            if now - previous[0] >= 6:
+            if now - previous[0] >= 2.6:
                 event = 'blocked'
                 self.alignment_stall = None
         else:

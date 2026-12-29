@@ -13,7 +13,7 @@ if __package__ in (None, ""):
 
 
 from core.controls import Keys
-from core.files import write_state, read_json, read_state, state_exists
+from core.files import atomic_bytes, write_state, read_json, read_state, state_exists
 from core.session import StartupWait, choose_save as select_save
 from games.vice_city.game import Game, MENU, RuntimeChanges, SAVE_PREFIX, unlock_regions, valid_save
 
@@ -21,6 +21,7 @@ from games.vice_city.game import Game, MENU, RuntimeChanges, SAVE_PREFIX, unlock
 logger = logging.getLogger(__name__)
 MAIN_MENU, NEW_GAME, LOAD, SAVE_LIST, SAVING, SAVED, PAUSE = 29, 7, 12, 15, 17, 18, 32
 SCRIPT_SHA256 = "0fb3fd45b6a6dc21870cb48d9abe983510284b2b09b0c3d0eeac51d5dff338c7"
+CAMERA_CONFIG_SHA256 = "550c11e0e345240819cff4fc7d3a32c7ee7702f87c772594917ceec5d023af30"
 
 
 def choose_save(prefix, record=None):
@@ -28,6 +29,24 @@ def choose_save(prefix, record=None):
 
 
 class Startup(StartupWait):
+    @staticmethod
+    def prepare_install(directory):
+        config = directory / "FirstPerson.cfg"
+        current = config.read_bytes()
+        # A damaged config loses the provider's camera and animation settings.
+        # Ignore the clip floats, which may have already been individually repaired.
+        if len(current) != 1320 or any(current[:4]) or any(current[12:]):
+            return
+        payload = Path(__file__).resolve().parent / "installer" / "payload"
+        bundled = payload / config.name
+        if not bundled.is_file():
+            bundled = payload / "first_person" / config.name
+        replacement = bundled.read_bytes()
+        if hashlib.sha256(replacement).hexdigest() != CAMERA_CONFIG_SHA256:
+            raise RuntimeError("The bundled Vice City first-person config failed verification.")
+        atomic_bytes(config, replacement)
+        logger.info("Restored the bundled Vice City first-person config before launch.")
+
     def __init__(self, memory, timeout):
         self.mem = memory
         self.game = Game(memory)

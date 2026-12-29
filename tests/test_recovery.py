@@ -114,13 +114,15 @@ class RecoveryTests(StateTestCase):
         # A later real obstacle must still enter the ordinary recovery cycle.
         for frame in range(4, 39):
             self.tick(movement, frame / 10)
+            if movement.jump_action is not None:
+                break
         self.assertEqual(pilot.attempts, 1)
         self.assertEqual(pilot.phase, 'detouring')
         self.assertEqual(movement.jump_action.phase, 'takeoff')
         self.assertTrue(movement.recovery_jump_request['normal'])
         phases = set()
         backed_up = False
-        for frame in range(39, 601):
+        for frame in range(frame + 1, 601):
             self.tick(movement, frame / 10)
             phases.add(movement.jump_action.phase if movement.jump_action else pilot.phase)
             backed_up = backed_up or movement.turn_backoff is not None
@@ -161,11 +163,11 @@ class RecoveryTests(StateTestCase):
         movement.pilot.phase = 'detouring'
         movement.pilot.course = movement.pilot.forward_heading = 1.5
         movement.pilot.episode = RecoveryEpisode((0., 0., 0.), 1.5, 0.)
-        for frame in range(51):
+        for frame in range(26):
             self.tick(movement, frame / 10)
         self.assertEqual(movement.pilot.stalls, 0)
         self.assertIsNone(movement.jump_action)
-        for frame in range(51, 151):
+        for frame in range(26, 126):
             self.tick(movement, frame / 10, False)
         self.assertEqual(movement.pilot.stalls, 0)
         self.state['heading'] = self.state['camera_heading'] = 0.
@@ -270,7 +272,7 @@ class RecoveryTests(StateTestCase):
         movement.back_up_and_turn(self.state, 3.)
 
         now = 3.
-        for degrees in (30, 60, -30, -60):
+        for degrees in (45, 90, -45, -90):
             self.assertAlmostEqual(angle_delta(movement.pilot.course, origin), math.radians(degrees))
             action = movement.turn_backoff
             reached = movement.pilot.course + action.turn_side * math.radians(5)
@@ -360,9 +362,9 @@ class RecoveryTests(StateTestCase):
         movement.back_up_and_turn(self.state, .5)
         movement.back_up_and_turn(self.state, .8)
         self.assertEqual(action.phase, 'forward')
-        movement.back_up_and_turn(self.state, 1.25)
+        movement.back_up_and_turn(self.state, .98)
         self.assertEqual((action.phase, action.headings), ('turn', 2))
-        self.assertAlmostEqual(movement.pilot.course, math.pi / 4)
+        self.assertAlmostEqual(movement.pilot.course, math.pi / 3)
 
     def test_each_recovery_action_retries_walking_before_escalating(self):
         pilot = WalkingPilot(self.terrain)
@@ -457,11 +459,11 @@ class RecoveryTests(StateTestCase):
                 now = frame / 10
                 if kind == 'movement':
                     self.state['position']['x'] = now
-                elif kind == 'pause' and frame % 40 == 0:
+                elif kind == 'pause' and frame % 25 == 0:
                     pilot.pause(now)
                 elif kind == 'gap':
-                    now += frame // 40 * 2
-                elif kind == 'teleport' and frame % 40 == 0:
+                    now += frame // 25 * 2
+                elif kind == 'teleport' and frame % 25 == 0:
                     self.state['position']['x'] += 30
                 pilot.tick(self.state, now, commanded=False)
             self.assertEqual(pilot.stalls, 0, kind)
@@ -626,7 +628,7 @@ class RecoveryTests(StateTestCase):
                     if len(jumps) == 6:
                         break
                 self.assertEqual(list(jumps.values()), [True, False] * 3)
-                self.assertEqual(headings, set(range(1, 13)))
+                self.assertEqual(headings, set(range(1, 9)))
                 cycle = [1, 2, 3]
                 self.assertEqual(attempts[:len(cycle) * 2], cycle * 2)
                 self.assertEqual(self.state['position'], dict(x=0., y=0., z=0.))

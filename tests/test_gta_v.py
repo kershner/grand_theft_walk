@@ -283,7 +283,7 @@ class GTAVTests(StateTestCase):
                     step(5)
                     keys.return_value.turn.assert_called()
                     self.assertAlmostEqual(angle_delta(walker.pilot.course, state["camera_heading"]),
-                                           side * math.pi / 6)
+                                           side * math.pi / 4)
                     face_course()
                     step()
                     self.assertEqual(keys.return_value.set.call_args.args[0], {"forward"})
@@ -293,7 +293,7 @@ class GTAVTests(StateTestCase):
                     step(10)
                     self.assertEqual(walker.turn_backoff.phase, "turn")
                     self.assertAlmostEqual(angle_delta(walker.pilot.course, state["camera_heading"]),
-                                           side * math.pi / 6)
+                                           side * math.pi / 4)
                     face_course()
                     step()
                 step(16, distance=.25)
