@@ -90,6 +90,26 @@ def _save_token(payload: dict, user_id: str | int | None = None) -> dict:
     return saved
 
 
+def _callback_code(redirected_url: str, state: str) -> str:
+    callback = urlparse(redirected_url)
+    expected = urlparse(REDIRECT_URI)
+    if (callback.scheme, callback.netloc, callback.path) != (expected.scheme, expected.netloc, expected.path):
+        raise ThreadsError("Copy the full localhost URL from the browser after approving Threads access.")
+    params = parse_qs(callback.query)
+    codes = params.get("code", [])
+    if not codes:
+        if params.get("error") or params.get("error_description"):
+            detail = params.get("error_description") or params["error"]
+            raise ThreadsError(f"Threads declined authorization: {detail[0]}")
+        raise ThreadsError("The callback URL has no authorization code. Copy the full address, including the query string.")
+    states = params.get("state", [])
+    if not states:
+        raise ThreadsError("The callback URL has no OAuth state. Copy the whole address, including the state parameter.")
+    if len(codes) != 1 or len(states) != 1 or not compare_digest(states[0].encode(), state.encode()):
+        raise ThreadsError("The callback is from a different authorization attempt. Use the tab opened by the current command.")
+    return codes[0]
+
+
 def authorize() -> None:
     credentials = _prompt_credentials()
     state = secrets.token_urlsafe(24)
@@ -106,15 +126,7 @@ def authorize() -> None:
     print("After approval, localhost may show a connection or certificate error.")
     print("Copy the complete URL from the browser address bar and paste it below.\n")
     webbrowser.open(authorization_url)
-    redirected_url = getpass("\nRedirected URL: ").strip()
-    params = parse_qs(urlparse(redirected_url).query)
-    returned_state = (params.get("state") or [""])[0]
-    if not compare_digest(returned_state.encode(), state.encode()):
-        raise ThreadsError("OAuth state did not match; authorization was not accepted")
-    code = (params.get("code") or [""])[0]
-    if not code:
-        detail = (params.get("error_description") or params.get("error") or [""])[0]
-        raise ThreadsError(f"No authorization code was returned{': ' + detail if detail else ''}")
+    code = _callback_code(getpass("\nRedirected URL: ").strip(), state)
 
     short_lived = _request(
         "POST",
