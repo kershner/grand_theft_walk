@@ -20,6 +20,14 @@ logger = logging.getLogger(__name__)
 MAX_VIDEO_BYTES = 50 * 1024 * 1024
 CLIP_SECONDS = 30
 BLUESKY = "https://bsky.social/xrpc/"
+BLUESKY_DEFAULT_TAGS = ["GTA", "Twitch"]
+BLUESKY_GAME_TAGS = {
+    "san_andreas": "GTASanAndreas",
+    "vice_city": "GTAViceCity",
+    "gta_iii": "GTAIII",
+    "gta_iv": "GTAIV",
+    "gta_v": "GTAV",
+}
 DAILY_POST_KEY = "social:daily-clip"
 
 
@@ -73,7 +81,7 @@ def limit_text(text, limit):
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
-def bluesky_post(settings, video, text, alt_text):
+def bluesky_post(settings, video, text, alt_text, game_id):
     def post(endpoint, *, attempts=1, **kwargs):
         for attempt in range(attempts):
             response = requests.post(BLUESKY + endpoint, timeout=60, **kwargs)
@@ -85,6 +93,20 @@ def bluesky_post(settings, video, text, alt_text):
         if not response.ok:
             raise RuntimeError(f"Bluesky {endpoint} failed (HTTP {response.status_code})")
         return response.json()
+
+    tags = [*BLUESKY_DEFAULT_TAGS, BLUESKY_GAME_TAGS[game_id]]
+    suffix = "\n" + " ".join(f"#{tag}" for tag in tags)
+    text = limit_text(text, 300 - len(suffix))
+    byte_start = len(text.encode("utf-8")) + 1
+    facets = []
+    for tag in tags:
+        byte_end = byte_start + len(tag) + 1
+        facets.append({
+            "index": {"byteStart": byte_start, "byteEnd": byte_end},
+            "features": [{"$type": "app.bsky.richtext.facet#tag", "tag": tag}],
+        })
+        byte_start = byte_end + 1
+    text += suffix
 
     session = post("com.atproto.server.createSession", json={
         "identifier": settings["bluesky_handle"], "password": settings["bluesky_app_password"],
@@ -99,7 +121,8 @@ def bluesky_post(settings, video, text, alt_text):
         "collection": "app.bsky.feed.post",
         "record": {
             "$type": "app.bsky.feed.post",
-            "text": limit_text(text, 300),
+            "text": text,
+            "facets": facets,
             "createdAt": datetime.now().astimezone().isoformat(),
             "langs": ["en"],
             "embed": {
@@ -148,7 +171,7 @@ def publish_clip(metadata, game, schedule, day=None):
     if day is not None:
         # Reserve the date before publishing so an interrupted request cannot duplicate the post.
         store.write(DAILY_POST_KEY, day)
-    media_url = bluesky_post(settings, video, caption, alt_text)
+    media_url = bluesky_post(settings, video, caption, alt_text, control.game.id)
     del video
     if threads.is_configured():
         post_id = threads.post_video(media_url, limit_text(caption, 500), alt_text)
