@@ -262,18 +262,19 @@ class HospitalTests(StateTestCase):
                     self.assertEqual(memory.read(heading_at, 4), struct.pack("<f", hospital[3]))
                     self.assertEqual(memory.byte(flag_at), 1)
 
-    def test_existing_scripted_overrides_are_preserved(self):
+    def test_random_hospital_replaces_an_existing_restart_override(self):
         for game, (position_at, heading_at, flag_at) in RESTART_OVERRIDES.items():
             with self.subTest(game=game):
                 memory = MemoryFixture()
                 memory.write(position_at, struct.pack("<3f", 10, 20, 30))
                 memory.write(heading_at, struct.pack("<f", 90))
                 memory.write(flag_at, b"\x01")
-                before = dict(memory.data)
-                with patch("core.controls.random.choice") as choose:
+                hospital = HOSPITAL_RESTARTS[game][0]
+                with patch("core.controls.random.choice", return_value=hospital):
                     random_hospital(memory, game)
-                choose.assert_not_called()
-                self.assertEqual(memory.data, before)
+                self.assertEqual(memory.read(position_at, 12), struct.pack("<3f", *hospital[:3]))
+                self.assertEqual(memory.read(heading_at, 4), struct.pack("<f", hospital[3]))
+                self.assertEqual(memory.byte(flag_at), 1)
 
 
 class RespawnTests(StateTestCase):
@@ -322,7 +323,8 @@ class RespawnTests(StateTestCase):
                 self.respawn.tick(None, dead, 12)
                 choose.assert_called_once_with(self.game.mem, game)
                 self.respawn.tick(None, self.state, 15)
-                self.respawn.tick(None, dead, 20)
+                self.respawn.tick(None, dict(self.state, player_state=1), 20)
+                self.respawn.tick(None, dead, 21)
                 self.assertEqual(choose.call_count, 2)
                 self.game.kill_player.assert_not_called()
 

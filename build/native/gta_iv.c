@@ -366,7 +366,7 @@ static void update_recovery_jump(const World *world)
     float vx = 0, vy = 0, vz = 0;
     native(GET_CHAR_VELOCITY, 4, world->ped, (uintptr_t)&vx, (uintptr_t)&vy, (uintptr_t)&vz);
     boost_ped = 0;
-    const float boosted = 34.0f;
+    const float boosted = 27.412f;
     if (!lookup(SET_CHAR_VELOCITY) || !isfinite(vx) || !isfinite(vy) || !isfinite(vz) || vz >= boosted)
         return;
     /* Preserve horizontal momentum and apply one lift on actual takeoff. */
@@ -493,6 +493,14 @@ static BOOL choose_hospital(int32_t city_access)
 
 static void process_respawn(World *world, uintptr_t ped)
 {
+    static BOOL natural_restart_selected;
+    if (world->flags & WORLD_LOADED)
+        natural_restart_selected = FALSE;
+    if (!respawning && !natural_restart_selected && !world->episode && ped &&
+        *(const float *)(ped + PED_HEALTH) <= 0.0f) {
+        int32_t access = lookup(GET_INT_STAT) ? (int32_t)N1(GET_INT_STAT, CITY_ACCESS_STAT) : -1;
+        natural_restart_selected = choose_hospital(access);
+    }
     if (respawning) {
         BOOL available = (world->flags & WORLD_LOADED) && !(world->flags & (WORLD_BLOCKED | WORLD_MISSION));
         respawn_unavailable |= !available;

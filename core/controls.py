@@ -21,7 +21,7 @@ from core.winmemory import k32, module_export
 logger = logging.getLogger(__name__)
 MOUSE_UNITS_PER_STEP = 10
 WALK_CENTER_INTERVAL = 30
-JUMP_SPEED = 2.0  # Default takeoff speed; San Andreas calibrates for its own physics.
+JUMP_SPEED = 1.6125  # About 35% less height than the previous 2.0 takeoff speed.
 
 
 def can_control(state):
@@ -434,8 +434,6 @@ HOSPITAL_RESTARTS = {
 def random_hospital(memory, game):
     """Choose from every hospital on the map using the native restart override."""
     position_at, heading_at, flag_at = RESTART_OVERRIDES[game]
-    if memory.byte(flag_at):
-        return  # Preserve an existing scripted restart.
     x, y, z, heading = random.choice(HOSPITAL_RESTARTS[game])
     memory.write(position_at, struct.pack("<3f", x, y, z))
     memory.write(heading_at, struct.pack("<f", heading))
@@ -464,7 +462,7 @@ class Respawn:
 
     def tick(self, request, state, now, saving=False):
         if state.get("ready"):
-            dead = state.get("health", 1) <= 0
+            dead = state.get("health", 1) <= 0 or state.get("player_state") == 1
             if dead and not self.was_dead and not self.active:
                 game = self.game.mem.profile.id
                 if game in RESTART_OVERRIDES:

@@ -238,6 +238,7 @@ static void update_peaceful(const WorldState *world, DWORD now) {
 
 static void update_input(const WorldState *world, DWORD now) {
     static DWORD seen_x, seen_y, gait_ped, normal_started;
+    static DWORD high_jump_ped, high_jump_started;
     static BOOL jump_held, recovery_attempted, normal_pending, normal_attempted;
     DWORD x = GTWInput.mouse_x, y = GTWInput.mouse_y;
     LONG dx = (LONG)(x - seen_x), dy = (LONG)(y - seen_y);
@@ -274,6 +275,17 @@ static void update_input(const WorldState *world, DWORD now) {
         gait_ped = 0;
     }
     if (!playable) return;
+
+    if (high_jump_ped != world->ped || now - high_jump_started > 700 ||
+            (world->flags & (WATER | CLIMBING | LANDING)))
+        high_jump_ped = 0;
+    if (high_jump_ped && (world->flags & AIRBORNE) && world->vertical_speed > 0.35f) {
+        Vector velocity = VECTOR(0x4805D2B1D8CF94A9, world->ped);
+        /* Keep horizontal momentum and scale takeoff for about 35% less height. */
+        CALL(0x1C99BB7B6E96D16F, world->ped, float_arg(velocity.x),
+             float_arg(velocity.y), float_arg(velocity.z * .806226f));  /* SET_ENTITY_VELOCITY */
+        high_jump_ped = 0;
+    }
 
     LONG request = GTWCamera.request;
     if (request != GTWCamera.complete && GTWCamera.mode <= 4) {
@@ -315,6 +327,10 @@ static void update_input(const WorldState *world, DWORD now) {
     }
     if (normal_fallback || recovery_jump || jump) {
         CALL(0x0AE4086104E067B1, world->ped, 1, !normal_fallback, 0);  /* TASK_JUMP */
+        if (recovery_jump || jump) {
+            high_jump_ped = world->ped;
+            high_jump_started = now;
+        }
     }
     if (move) {
         if (ground_walk) {
@@ -355,7 +371,7 @@ static void update_respawn(WorldState *world, DWORD now) {
         {-242.2981f, 6325.233f, 31.4271f, 335.2387f},
     };
     static const float *hospital;
-    static BOOL seen_dead, teleporting;
+    static BOOL was_dead, seen_dead, teleporting;
     static DWORD started;
     BOOL playable = (world->flags & (LOADED | PAUSED | BLOCKED | DEAD)) == LOADED;
     if (hospital) {
@@ -379,19 +395,25 @@ static void update_respawn(WorldState *world, DWORD now) {
     }
 
     LONG request = GTWRespawn.request;
-    if (request && request != GTWRespawn.complete) {
-        if (!hospital && playable && world->health && now - GTWRespawn.heartbeat <= 1000
-                && GTWRespawn.ped == world->ped && GTWRespawn.model == world->model) {
-            int index = INT(0xD53343AA4FB7DD28, 0, sizeof(hospitals) / sizeof(hospitals[0]));
-            hospital = hospitals[index];
-            CALL(0x706B5EDCAA7FA663, float_arg(hospital[0]), float_arg(hospital[1]),
-                 float_arg(hospital[2]), float_arg(hospital[3]));  /* SET_RESTART_COORD_OVERRIDE */
+    BOOL pending = request && request != GTWRespawn.complete;
+    BOOL requested = pending && playable && world->health && now - GTWRespawn.heartbeat <= 1000
+        && GTWRespawn.ped == world->ped && GTWRespawn.model == world->model;
+    BOOL dead = (world->flags & DEAD) != 0;
+    if (!hospital && (requested || (dead && !was_dead))) {
+        int index = INT(0xD53343AA4FB7DD28, 0, sizeof(hospitals) / sizeof(hospitals[0]));
+        hospital = hospitals[index];
+        CALL(0x706B5EDCAA7FA663, float_arg(hospital[0]), float_arg(hospital[1]),
+             float_arg(hospital[2]), float_arg(hospital[3]));  /* SET_RESTART_COORD_OVERRIDE */
+        if (requested)
             CALL(0x6B76DC1F3AE6E6A3, world->ped, 0, 0, 0);  /* SET_ENTITY_HEALTH */
-            seen_dead = teleporting = FALSE;
-            started = now;
-        }
-        InterlockedExchange(&GTWRespawn.complete, request);
+        seen_dead = dead;
+        teleporting = FALSE;
+        started = now;
     }
+    if (world->flags & LOADED)
+        was_dead = dead;
+    if (pending)
+        InterlockedExchange(&GTWRespawn.complete, request);
     if (hospital)
         world->flags |= BLOCKED | RESPAWNING;
 }
