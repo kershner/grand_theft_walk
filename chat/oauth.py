@@ -119,7 +119,10 @@ def save_tokens(params, tokens):
 
 
 def authorize(params):
+    from streaming.social import twitch_scopes
+
     scopes = REQUIRED_SCOPES | ({'channel:manage:schedule'} if params.get('SCHEDULE', {}).get('twitch_calendar') else set())
+    scopes |= twitch_scopes(params)
     code = wait_for_code(params['CLIENT_ID'], scopes)
     tokens = exchange_and_validate(params['CLIENT_ID'], params['CLIENT_SECRET'], code, params['TWITCH_BOT_LOGIN'], scopes)
     save_tokens(params, tokens)
@@ -131,7 +134,7 @@ def main():
     parser.add_argument("--parameters", type=Path, default=ROOT / "parameters.json")
     args = parser.parse_args()
     try:
-        params = twitch_settings(load_parameters(args.parameters))
+        params = twitch_settings(load_parameters(args.parameters, reimport=True))
         client_id = str(params.get("CLIENT_ID") or "").strip()
         client_secret = str(params.get("CLIENT_SECRET") or "").strip()
         if not client_id or not client_secret:

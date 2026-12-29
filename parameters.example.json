@@ -21,6 +21,11 @@
   "CLIENT_SECRET": "",
   "TWITCH_CHANNEL": "",
   "TWITCH_BOT_LOGIN": "",
+  "SOCIAL": {
+    "enabled": false,
+    "bluesky_handle": "",
+    "bluesky_app_password": ""
+  },
   "STARTUP_TIMEOUT": 600,
   "OBS": {
     "backgrounds": true,

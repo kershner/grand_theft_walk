@@ -123,6 +123,21 @@ def schedule_countdown(schedule, *, now=None):
     return ''
 
 
+def mission_text(state):
+    mission = state.get("missions", {}).get("active")
+    if not mission:
+        return "Mission: None active."
+    return f"Mission: Travel to {mission['name']} • {mission_distance(state, mission)}"
+
+
+def info_text(state, game, schedule):
+    parts = [f"Game: {game.title}", location_text(state)]
+    if state.get("missions", {}).get("active"):
+        parts.append(mission_text(state))
+    parts.append(schedule_countdown(schedule))
+    return " • ".join(filter(None, parts))
+
+
 class ChatBot:
     def __init__(self, control=None, schedule_record=None):
         self.schedule_record = Path(schedule_record) if schedule_record is not None else None
@@ -404,7 +419,7 @@ class ChatBot:
         if name == "info":
             return self._info_reply()
         if name == "mission":
-            return self._mission_reply(state)
+            return mission_text(state)
 
         if name in {"yes", "no"}:
             return self.command_voting.cast(viewer, name)
@@ -498,21 +513,4 @@ class ChatBot:
         if not chat_ready(state):
             return "Game loading; please wait."
         game = getattr(self.control, "game", get_game())
-        parts = [f"Game: {game.title}"]
-        location = location_text(state)
-        if location:
-            parts.append(location)
-        if state.get("missions", {}).get("active"):
-            parts.append(self._mission_reply(state))
-        countdown = schedule_countdown(self._schedule())
-        if countdown:
-            parts.append(countdown)
-        parts.append("Type !help for commands")
-        return " • ".join(parts)
-
-    @staticmethod
-    def _mission_reply(state):
-        mission = state.get("missions", {}).get("active")
-        if not mission:
-            return "Mission: None active."
-        return f"Mission: Travel to {mission['name']} • {mission_distance(state, mission)}"
+        return f"{info_text(state, game, self._schedule())} • Type !help for commands"

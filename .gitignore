@@ -71,3 +71,7 @@ Desktop.ini
 SOURCES.txt
 build/native/SOURCES.md
 misc/music/
+
+# Threads app credentials and user tokens
+/threads_credentials.json
+/threads_tokens.json

@@ -279,6 +279,7 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
     from chat.oauth import OAuthTokens
     from chat.twitch import StreamMetadata, TwitchSchedule, offline_title
     from core.winmemory import process_mutex
+    from streaming.social import DailySocialPost
 
     with process_mutex('Local\\GrandTheftWalkManager', 'A managed session is already running.'):
         dev_game = game if mode == 'dev' and game is not None and game not in CLASSIC_GAMES else None
@@ -301,6 +302,7 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
                 raise RuntimeError(f"The saved rotation cannot start with {get_game(game).title} in the current slot.")
         games = ManagedGames(params)
         obs, sync, metadata = None, None, None
+        social = None
         services = []
         worker = ThreadPoolExecutor(max_workers=2, thread_name_prefix='twitch-sync')
         future, published, retry_at = None, None, 0
@@ -347,6 +349,7 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
                     else:
                         schedule.interrupt(time.time(), 'Retrying the interrupted game in full')
                 metadata = StreamMetadata(params, tokens, schedule.data['game'], schedule.path)
+                social = DailySocialPost(metadata, worker)
                 schedule.data['twitch_sync_key'] = sync.key if sync else None
                 schedule.save()
             dev = params.get('DEV_SERVER', {})
@@ -368,6 +371,8 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
             last_poll = time.monotonic()
             while True:
                 now, monotonic = time.time(), time.monotonic()
+                if social is not None:
+                    social.tick(now, schedule.data)
                 poll_interval = .5
                 try:
                     request = read_state(ROOT / 'runtime/launch-request')
