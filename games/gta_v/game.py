@@ -13,7 +13,7 @@ from games.gta_v.checkpoint import Autosave
 BRIDGE = "GTW.GTAV.asi"
 GAME_ID = 4
 CAPABILITIES = Capabilities(protection=True, peaceful=True, first_person=True, view=True, jump=True,
-                            autosave=True, respawn=True)
+                            autosave=True, respawn=True, radio=True)
 PROTECT_IN_WATER = True
 WALK_KEYS = {"forward": "w", "back": "s", "recovery_approach": "recovery_approach"}
 TURN_MULTIPLIER = 2.5

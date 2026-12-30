@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "explode.h"
+#include "radio.h"
 
 #define EXPORT __declspec(dllexport)
 #define SCRIPT_CALL 0x1C2A23
@@ -146,6 +147,7 @@ EXPORT volatile Modifier GTWIVPeaceful;
 EXPORT volatile Modifier GTWCrowds;
 EXPORT volatile Modifier GTWEnvironment[3]; /* weather, clock, traffic */
 EXPORT ExplodeRequest GTWExplode;
+EXPORT RadioState GTWRadio = {.protocol = 1, .game = 5};
 static uintptr_t game;
 static NativeLookup lookup;
 static ScriptTick scripts;
@@ -939,6 +941,40 @@ static void explode_nearby(const World *world)
         native(0x505518A2, 3, targets.car[i], 1, 0, 0); /* EXPLODE_CAR */
 }
 
+#define SET_MOBILE_RADIO_ENABLED_DURING_GAMEPLAY 0x688557E4
+#define SET_MOBILE_PHONE_RADIO_STATE 0x52C83902
+#define IS_MOBILE_PHONE_RADIO_ACTIVE 0x4AF14146
+#define RETUNE_RADIO_TO_STATION_NAME 0x58BA4401
+
+static void update_radio(const World *world)
+{
+    /* Keep this order aligned with the GTA IV station labels in core/radio.py. */
+    static const char *const stations[] = {
+        "BEAT_95", "VLADIVOSTOK", "WKTT", "FUSION_FM", "K109_THE_STUDIO",
+        "BABYLON", "NY_CLASSICS", "THE_VIBE", "PLR", "DANCE_MIX", "AFRO_BEAT",
+        "JAZZ_NATION", "HARDCORE", "LIBERTY_ROCK", "BOBBY_KONDERS", "DANCE_ROCK",
+        "CLASSICAL_AMBIENT", "SAN_JUAN_SOUNDS", "INTEGRITY"
+    };
+    static BOOL owned;
+    static uint32_t tuned;
+    uint32_t station = GTWRadio.station;
+    uint32_t unsafe = WORLD_BLOCKED | WORLD_VEHICLE | WORLD_RESPAWNING;
+    BOOL active = (world->flags & WORLD_LOADED) && !(world->flags & unsafe) &&
+                  station < sizeof(stations) / sizeof(stations[0]) &&
+                  radio_lease_active(&GTWRadio, world->heartbeat);
+    if (active != owned) {
+        N1(SET_MOBILE_RADIO_ENABLED_DURING_GAMEPLAY, active);
+        N1(SET_MOBILE_PHONE_RADIO_STATE, active);
+    }
+    if (active && (!owned || station != tuned)) {
+        N1(RETUNE_RADIO_TO_STATION_NAME, stations[station]);
+        tuned = station;
+    }
+    owned = active;
+    GTWRadio.playing = active && N0(IS_MOBILE_PHONE_RADIO_ACTIVE);
+    if (GTWRadio.playing) GTWRadio.frames++;
+}
+
 static void __cdecl sample_tick(void)
 {
     scripts();
@@ -981,6 +1017,12 @@ static void __cdecl sample_tick(void)
     uintptr_t player_info = player_info_pointer();
     uintptr_t ped = player_info ? *(uintptr_t *)(player_info + PLAYER_PED) : 0;
     process_respawn(&world, ped);
+    if (!GTWRadio.ready)
+        GTWRadio.ready = lookup(SET_MOBILE_RADIO_ENABLED_DURING_GAMEPLAY) &&
+                         lookup(SET_MOBILE_PHONE_RADIO_STATE) &&
+                         lookup(IS_MOBILE_PHONE_RADIO_ACTIVE) &&
+                         lookup(RETUNE_RADIO_TO_STATION_NAME);
+    if (GTWRadio.ready) update_radio(&world);
     update_modifiers(&world, player_info, ped);
     update_pad(&world);
     update_ledge_release(&world, ped);

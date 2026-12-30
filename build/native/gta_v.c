@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <string.h>
 #include "explode.h"
+#include "radio.h"
 #ifdef __TINYC__
 /* The bundled TCC's Win64 math.h uses unsupported x87 constraints. */
 double __cdecl sin(double);
@@ -75,6 +76,7 @@ __declspec(dllexport) PlayerOption GTWPeaceful;
 __declspec(dllexport) PlayerOption GTWCrowds;
 __declspec(dllexport) PlayerOption GTWEnvironment[3]; /* weather, clock, traffic */
 __declspec(dllexport) ExplodeRequest GTWExplode;
+__declspec(dllexport) RadioState GTWRadio = {.protocol = 1, .game = GAME_ID};
 
 static void (*native_init)(uint64_t);
 static void (*native_push)(uint64_t);
@@ -561,9 +563,38 @@ static void explode_nearby(const WorldState *world, DWORD now) {
         CALL(0xBA71116ADF5B514C, targets.car[i], 1, 0); /* EXPLODE_VEHICLE */
 }
 
+static void update_radio(const WorldState *world, DWORD now) {
+    /* Keep this order aligned with the GTA V station labels in core/radio.py. */
+    static const char *const stations[] = {
+        "RADIO_01_CLASS_ROCK", "RADIO_02_POP", "RADIO_03_HIPHOP_NEW", "RADIO_04_PUNK",
+        "RADIO_05_TALK_01", "RADIO_06_COUNTRY", "RADIO_07_DANCE_01", "RADIO_08_MEXICAN",
+        "RADIO_09_HIPHOP_OLD", "RADIO_11_TALK_02", "RADIO_12_REGGAE", "RADIO_13_JAZZ",
+        "RADIO_14_DANCE_02", "RADIO_15_MOTOWN", "RADIO_16_SILVERLAKE", "RADIO_17_FUNK",
+        "RADIO_18_90S_ROCK", "RADIO_20_THELAB"
+    };
+    static BOOL owned;
+    static DWORD tuned;
+    DWORD station = GTWRadio.station;
+    DWORD unsafe = PAUSED | BLOCKED | VEHICLE | DEAD | SWITCHING | RESPAWNING | ONLINE;
+    BOOL active = (world->flags & LOADED) && !(world->flags & unsafe) &&
+                  station < sizeof(stations) / sizeof(stations[0]) && radio_lease_active(&GTWRadio, now);
+    if (active != owned) {
+        CALL(0x1098355A16064BB3, active); /* SET_MOBILE_RADIO_ENABLED_DURING_GAMEPLAY */
+        CALL(0xBF286C554784F3DF, active); /* SET_MOBILE_PHONE_RADIO_STATE */
+    }
+    if (active && (!owned || station != tuned)) {
+        CALL(0xC69EDA28699D5107, PTR(stations[station])); /* SET_RADIO_TO_STATION_NAME */
+        tuned = station;
+    }
+    owned = active;
+    GTWRadio.playing = active && INT(0xB35CE999E8EF317E); /* IS_MOBILE_PHONE_RADIO_ACTIVE */
+    if (GTWRadio.playing) GTWRadio.frames++;
+}
+
 static void script_main(void) {
     WorldState world = {0};
     GTWInput.status = 1;
+    GTWRadio.ready = 1;
     for (;;) {
         DWORD now = GetTickCount();
         update_world(&world, now);
@@ -575,9 +606,12 @@ static void script_main(void) {
         memcpy((char *)&GTWWorld + sizeof(LONG), (char *)&world + sizeof(LONG), sizeof(world) - sizeof(LONG));
         InterlockedIncrement(&GTWWorld.sequence);
         if (world.flags & ONLINE) {
+            update_radio(&world, now);
+            GTWRadio.ready = 0;
             update_first_person(&world, now);
             return;
         }
+        update_radio(&world, now);
         update_peaceful(&world, now);
         explode_nearby(&world, now);
         if ((world.flags & LOADED) && !(world.flags & (PAUSED | BLOCKED | SWITCHING))) {

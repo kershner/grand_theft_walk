@@ -24,6 +24,23 @@ STATIONS = {
     'san_andreas': ('Playback FM', 'K-Rose', 'K-DST', 'Bounce FM', 'SF-UR',
                     'Radio Los Santos', 'Radio X', 'CSR 103.9', 'K-Jah West',
                     'Master Sounds 98.3', 'WCTR'),
+    'gta_v': ('Los Santos Rock Radio', 'Non Stop Pop FM', 'Radio Los Santos', 'Channel X',
+              'West Coast Talk Radio', 'Rebel Radio', 'Soulwax FM', 'East Los FM',
+              'West Coast Classics', 'Blaine County Radio', 'Blue Ark', 'WorldWide FM',
+              'FlyLo FM', 'The Lowdown 91.1', 'Radio Mirror Park', 'Space 103.2',
+              'Vinewood Boulevard Radio', 'The Lab'),
+    'gta_iv': ('The Beat 102.7', 'Vladivostok FM', 'WKTT', 'Fusion FM', 'K109 The Studio',
+               'Tuff Gong Radio', 'The Classics 104.1', 'The Vibe 98.8', 'Public Liberty Radio',
+               'Electro-Choc', 'IF99', 'Jazz Nation Radio 108.5', 'Liberty City Hardcore',
+               'Liberty Rock Radio 97.8', 'Massive B Soundsystem 96.9', 'Radio Broker',
+               'The Journey', 'San Juan Sounds', 'Integrity 2.0'),
+}
+BRIDGES = {
+    'san_andreas': ('GTW.BackgroundInput.asi', 1),
+    'vice_city': ('GTW.BackgroundInput.asi', 2),
+    'gta_iii': ('GTW.BackgroundInput.asi', 3),
+    'gta_v': ('GTW.GTAV.asi', 4),
+    'gta_iv': ('GTW.GTAIV.asi', 5),
 }
 
 
@@ -42,12 +59,12 @@ class Radio:
         self.next_random_at = None
         self.reason = 'Radio bridge unavailable; repair and launch the game when convenient.'
         try:
-            module = memory.module('GTW.BackgroundInput.asi')
+            bridge, expected = BRIDGES[memory.profile.id]
+            module = memory.module(bridge)
             if not module:
                 return
             address = module_export(memory, module, 'GTWRadio', 32)
             protocol, game, ready = memory.unpack(address, '3I')
-            expected = {'san_andreas': 1, 'vice_city': 2, 'gta_iii': 3}[memory.profile.id]
             if (protocol, game, ready) != (1, expected, 1):
                 raise ValueError('Radio bridge did not match this game')
             self.address = address

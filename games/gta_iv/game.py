@@ -34,7 +34,7 @@ WEATHER = ("Clear", "Sunny", "Sunny and windy", "Cloudy", "Rain", "Drizzle", "Fo
 (WORLD_LOADED, WORLD_BLOCKED, WORLD_VEHICLE, WORLD_AIRBORNE, WORLD_WATER,
  WORLD_MISSION, WORLD_SAVING, WORLD_AUTOSAVE_OFF, WORLD_CAMERA, WORLD_INPUT,
  WORLD_RESPAWNING, WORLD_PROTECTED, WORLD_FRIENDLY) = (1 << bit for bit in range(13))
-CAPABILITIES = Capabilities(view=True, first_person=True, jump=True, respawn=True, protection=True, peaceful=True, autosave=True)
+CAPABILITIES = Capabilities(view=True, first_person=True, jump=True, respawn=True, protection=True, peaceful=True, autosave=True, radio=True)
 PROTECT_IN_WATER = True
 SWIMMING_IDLE_RESPAWN = True
 WALK_KEYS = {"forward": "w", "back": "s", "walk": "left alt"}

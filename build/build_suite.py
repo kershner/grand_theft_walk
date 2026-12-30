@@ -168,7 +168,7 @@ def build(keep_stage=False):
                  "native/save_bridge.c", "native/save_request.c", "native/save_shared.h",
                  "native/background_input.c", "native/background_manifest.py", "native/build-background.ps1",
                  "native/windowed-mode.lock.json", "native/gta_v.c", "native/build-gta-v.ps1",
-                 "native/gta_iv.c", "native/build-gta-iv.ps1"):
+                 "native/gta_iv.c", "native/build-gta-iv.ps1", "native/radio.h", "native/explode.h"):
         copy_file(ROOT / "build" / name, stage / "build" / name)
     for game in GAME_PROFILES:
         copy_file(ROOT / "games" / game / "profile.json", stage / "games" / game / "profile.json")

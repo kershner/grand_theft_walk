@@ -29,11 +29,12 @@ class RadioTests(StateTestCase):
     def radio(self, game):
         memory = MemoryFixture()
         memory.profile = SimpleNamespace(id=game)
-        memory.module = lambda _: {'base': 0x100000, 'size': 0x4000}
+        module = {'gta_iv': 'GTW.GTAIV.asi', 'gta_v': 'GTW.GTAV.asi'}.get(game, 'GTW.BackgroundInput.asi')
+        memory.module = lambda name: {'base': 0x100000, 'size': 0x4000} if name == module else None
         memory.alive = lambda: True
         bridge_exports(memory, 0x100000, {'GTWRadio': 0x1000})
         memory.write(0x101000, struct.pack('<3I', 1,
-                     {'san_andreas': 1, 'vice_city': 2, 'gta_iii': 3}[game], 1))
+                     {'san_andreas': 1, 'vice_city': 2, 'gta_iii': 3, 'gta_v': 4, 'gta_iv': 5}[game], 1))
         return Radio(memory, 'session')
 
     @staticmethod
