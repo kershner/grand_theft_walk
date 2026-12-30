@@ -251,19 +251,22 @@ def _fresh_tokens() -> dict:
     return _save_token(refreshed, user_id)
 
 
-def post_video(video_url: str, text: str, alt_text: str) -> str:
+def post_video(video_url: str, text: str, alt_text: str, *, container_id=None, save_container=None) -> str:
     """Publish a hosted clip and return its Threads post ID."""
     tokens = _fresh_tokens()
     auth = {"access_token": tokens["access_token"]}
     user_url = f"{GRAPH_API}/{tokens['user_id']}"
-    container = _request(
-        "POST", f"{user_url}/threads", "Threads video upload",
-        data={**auth, "media_type": "VIDEO", "video_url": video_url,
-              "text": text, "alt_text": alt_text, "topic_tag": "Grand Theft Auto"},
-    )
-    container_id = container.get("id")
     if not container_id:
-        raise ThreadsError("Threads did not return a video container ID")
+        container = _request(
+            "POST", f"{user_url}/threads", "Threads video upload",
+            data={**auth, "media_type": "VIDEO", "video_url": video_url,
+                  "text": text, "alt_text": alt_text, "topic_tag": "Grand Theft Auto"},
+        )
+        container_id = container.get("id")
+        if not container_id:
+            raise ThreadsError("Threads did not return a video container ID")
+        if save_container is not None:
+            save_container(container_id)
 
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
@@ -271,9 +274,11 @@ def post_video(video_url: str, text: str, alt_text: str) -> str:
             "GET", f"{GRAPH_API}/{container_id}", "Threads video status",
             params={**auth, "fields": "status"},
         )["status"]
-        if status == "FINISHED":
+        if status in {"FINISHED", "PUBLISHED"}:
             break
         if status in {"ERROR", "EXPIRED"}:
+            if save_container is not None:
+                save_container(None)
             raise ThreadsError(f"Threads video processing failed ({status})")
         time.sleep(3)
     else:
@@ -286,6 +291,17 @@ def post_video(video_url: str, text: str, alt_text: str) -> str:
     if not published.get("id"):
         raise ThreadsError("Threads did not return a published post ID")
     return published["id"]
+
+
+def post_permalink(post_id: str) -> str:
+    tokens = _fresh_tokens()
+    post = _request(
+        "GET", f"{GRAPH_API}/{post_id}", "Threads post permalink",
+        params={"access_token": tokens["access_token"], "fields": "permalink"},
+    )
+    if not post.get("permalink"):
+        raise ThreadsError("Threads did not return a post permalink")
+    return post["permalink"]
 
 
 def status() -> None:

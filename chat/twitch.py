@@ -16,6 +16,7 @@ from chat.bot import ChatBot, location_text, read_schedule
 from chat.oauth import OAuthTokens
 from core.config import load_parameters, twitch_settings
 from core.files import StateStore, write_state
+from streaming.social import ANNOUNCEMENT_PREFIX
 from core.runtime import WalkerControl, chat_ready, configure_logging
 from games import ACTIVE_GAMES, ROOT, get_game
 from streaming.obs import poster_message, break_message
@@ -300,6 +301,16 @@ class TwitchBot(commands.Bot):
                     self._http.token = self.access
                 for text in self.chat.poll_events():
                     await self.say(text)
+                if self.ready_record is not None:
+                    store = StateStore()
+                    with store.connect() as db:
+                        announcements = db.execute(
+                            "SELECT key FROM records WHERE key LIKE ? ORDER BY updated",
+                            (ANNOUNCEMENT_PREFIX + "%",),
+                        ).fetchall()
+                    for key, in announcements:
+                        await self.say(store.read(key))
+                        store.delete(key)
             except (OSError, ValueError, RuntimeError, requests.RequestException):
                 # Do not include HTTP exceptions/URLs, which can contain credentials.
                 logger.error("Twitch runtime update failed; retrying shortly.")

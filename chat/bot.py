@@ -41,7 +41,7 @@ HELP = {
     "jump": "!jump (!j) • High jump. Must be on foot and grounded.",
     "respawn": "!respawn • 60-second respawn vote. !yes / !no; ties fail.",
     "radio": f"!radio [on|off|next|prev|random] • Random toggles {RANDOM_INTERVAL_SECONDS / 60:g}-min station changes. Next/prev keep the timer; on/off disable random.",
-    "cheat": "!cheat • List environmental cheats. Use !cheat help <category> for options.",
+    "cheats": "!cheats • List environmental cheats. Use !cheats help <category> for options.",
     "explode": "!explode • Blow up as many as 5 cars within 100 meters while on foot.",
     "yes": "!yes • Vote yes.",
     "no": "!no • Vote no.",
@@ -419,12 +419,12 @@ class ChatBot:
             )
             return f"Commands: {available} • Type !help <cmd> for details."
         require_command(state, name)
-        if name == "cheat":
+        if name == "cheats":
             available = cheat_options(state)
             category = args[-1] if len(args) == 2 and args[0] == "help" else next(iter(args), "")
             options = available.get(category)
             if not options:
-                return f"Cheats: {', '.join(available)} • Type !cheat help <category> for options."
+                return f"Cheats: {', '.join(available)} • Type !cheats help <category> for options."
             if len(args) != 2 or args[0] != category or args[1] not in options:
                 description = {
                     "crowds": "Change pedestrian density. Normal restores the usual density.",
@@ -432,7 +432,7 @@ class ChatBot:
                     "time": "Set the clock once. Dawn is 06:00, noon 12:00, dusk 18:00, midnight 00:00.",
                     "traffic": "Change ambient vehicle spawning. Normal restores the usual density.",
                 }[category]
-                help_text = f"!cheat {category} <{'|'.join(options)}> • {description}"
+                help_text = f"!cheats {category} <{'|'.join(options)}> • {description}"
                 if "beach" in options:
                     help_text += " Elvis and beach toggle native themes. Beach also changes clothes, weather, and traffic."
                 if "panic" in options:

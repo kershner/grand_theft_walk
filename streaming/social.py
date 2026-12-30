@@ -1,9 +1,13 @@
 """Publish a Twitch clip to Bluesky and Threads, manually or on the daily schedule."""
 
 import argparse
+import json
 import logging
 import time
+import traceback
+import uuid
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -32,6 +36,9 @@ BLUESKY_GAME_TAGS = {
     "gta_v": "GTAV",
 }
 DAILY_POST_KEY = "social:daily-clip"
+DAILY_PROGRESS_KEY = "social:daily-progress"
+ANNOUNCEMENT_PREFIX = "social:announcement:"
+RETRY_SECONDS = 60
 
 
 def bluesky_configured(settings):
@@ -84,7 +91,7 @@ def limit_text(text, limit):
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
-def bluesky_post(settings, video, text, alt_text, game_id):
+def bluesky_post(settings, video, text, alt_text, game_id, day=None):
     def post(endpoint, *, attempts=1, **kwargs):
         for attempt in range(attempts):
             response = requests.post(BLUESKY + endpoint, timeout=60, **kwargs)
@@ -126,9 +133,19 @@ def bluesky_post(settings, video, text, alt_text, game_id):
         "com.atproto.repo.uploadBlob", attempts=3,
         headers={**auth, "Content-Type": "video/mp4"}, data=video,
     )["blob"]
-    published = post("com.atproto.repo.createRecord", headers=auth, json={
+    record_key = {}
+    operation = "createRecord"
+    if day is not None:
+        # AT Protocol post keys are TIDs. Use one stable TID per broadcast date.
+        micros = int(datetime.fromisoformat(day).replace(tzinfo=BroadcastSchedule.ZONE).timestamp()) * 1_000_000
+        tid = micros << 10
+        alphabet = "234567abcdefghijklmnopqrstuvwxyz"
+        record_key = {"rkey": "".join(alphabet[(tid >> shift) & 31] for shift in range(60, -1, -5))}
+        operation = "putRecord"
+    published = post(f"com.atproto.repo.{operation}", headers=auth, json={
         "repo": session["did"],
         "collection": "app.bsky.feed.post",
+        **record_key,
         "record": {
             "$type": "app.bsky.feed.post",
             "text": text,
@@ -144,10 +161,12 @@ def bluesky_post(settings, video, text, alt_text, game_id):
         },
     })
     post_key = published["uri"].rsplit("/", 1)[-1]
-    logger.info("Published to Bluesky: https://bsky.app/profile/%s/post/%s", session["did"], post_key)
-    return requests.Request("GET", BLUESKY + "com.atproto.sync.getBlob", params={
+    post_url = f"https://bsky.app/profile/{session['did']}/post/{post_key}"
+    logger.info("Published to Bluesky: %s", post_url)
+    media_url = requests.Request("GET", BLUESKY + "com.atproto.sync.getBlob", params={
         "did": session["did"], "cid": blob["ref"]["$link"],
     }).prepare().url
+    return post_url, media_url
 
 
 def publish_clip(metadata, game, schedule, day=None):
@@ -156,40 +175,70 @@ def publish_clip(metadata, game, schedule, day=None):
         raise RuntimeError("Set the Bluesky handle and app password in parameters.json.")
     if time.time() - schedule.get("started_at", 0) < CLIP_SECONDS:
         raise RuntimeError("Wait until at least 30 seconds of gameplay have aired.")
+    store = StateStore()
+    progress = {"day": day}
     if day is not None:
-        store = StateStore()
         try:
             if store.read(DAILY_POST_KEY) == day:
                 return
         except FileNotFoundError:
             pass
+        try:
+            saved = store.read(DAILY_PROGRESS_KEY)
+            if saved.get("day") == day:
+                progress = saved
+        except FileNotFoundError:
+            pass
 
-    scopes = metadata.tokens.ensure_fresh().get("scopes", [])
-    if not twitch_scopes(metadata.params).issubset(scopes):
-        raise RuntimeError("Run python -m chat.oauth to grant the Twitch clip permissions.")
+    def checkpoint(**fields):
+        progress.update(fields)
+        if day is not None:
+            store.write(DAILY_PROGRESS_KEY, progress)
 
-    control = WalkerControl(game=game)
-    state = control.snapshot()
-    if not chat_ready(state):
-        raise RuntimeError("Gameplay is still loading. Try again when the walker is ready.")
-    caption = info_text(state, control.game, schedule, include_radio_station=True)
-    location = location_text(state).replace(" • ", ", ")
-    alt_text = f"30-second gameplay clip from {control.game.title}"
-    alt_text = f"{alt_text}: {location}." if location else f"{alt_text}."
+    if "bluesky_url" not in progress:
+        scopes = metadata.tokens.ensure_fresh().get("scopes", [])
+        if not twitch_scopes(metadata.params).issubset(scopes):
+            raise RuntimeError("Run python -m chat.oauth to grant the Twitch clip permissions.")
 
-    video = twitch_clip(metadata)
-    if day is not None:
-        # Reserve the date before publishing so an interrupted request cannot duplicate the post.
-        store.write(DAILY_POST_KEY, day)
-    media_url = bluesky_post(settings, video, caption, alt_text, control.game.id)
-    del video
+        control = WalkerControl(game=game)
+        state = control.snapshot()
+        if not chat_ready(state):
+            raise RuntimeError("Gameplay is still loading. Try again when the walker is ready.")
+        caption = info_text(state, control.game, schedule, include_radio_station=True)
+        location = location_text(state).replace(" • ", ", ")
+        alt_text = f"30-second gameplay clip from {control.game.title}"
+        alt_text = f"{alt_text}: {location}." if location else f"{alt_text}."
+
+        bluesky_url, media_url = bluesky_post(settings, twitch_clip(metadata), caption, alt_text, control.game.id, day)
+        checkpoint(bluesky_url=bluesky_url, media_url=media_url, caption=caption, alt_text=alt_text)
+
+    announcement = f"New gameplay clip! Bluesky: {progress['bluesky_url']}"
     if threads.is_configured():
         link_line = LIVE_PREFIX + TWITCH_URL
-        threads_caption = limit_text(caption, 500 - len(link_line)) + link_line
-        post_id = threads.post_video(media_url, threads_caption, alt_text)
-        logger.info("Published to Threads (post %s).", post_id)
+        threads_caption = limit_text(progress["caption"], 500 - len(link_line)) + link_line
+        if "threads_id" not in progress:
+            post_id = threads.post_video(
+                progress["media_url"], threads_caption, progress["alt_text"],
+                container_id=progress.get("threads_container"),
+                save_container=lambda value: checkpoint(threads_container=value),
+            )
+            checkpoint(threads_id=post_id)
+            logger.info("Published to Threads (post %s).", post_id)
+        announcement += f" • Threads: {threads.post_permalink(progress['threads_id'])}"
     else:
         logger.info("Threads authorization is missing. Published to Bluesky only.")
+    key = ANNOUNCEMENT_PREFIX + (day or uuid.uuid4().hex)
+    if day is None:
+        store.write(key, announcement)
+    else:
+        # Queue the announcement and mark the date complete in one transaction.
+        now = time.time()
+        with store.connect() as db:
+            db.executemany(
+                "INSERT INTO records VALUES (?,?,?) ON CONFLICT(key) DO UPDATE "
+                "SET value=excluded.value, updated=excluded.updated",
+                [(key, json.dumps(announcement), now), (DAILY_POST_KEY, json.dumps(day), now)],
+            )
 
 
 class DailySocialPost:
@@ -198,8 +247,29 @@ class DailySocialPost:
         self.worker = worker
         self.settings = metadata.params.get("SOCIAL", {})
         self.checked_date = None
+        self.pending = None
+        self.retry_at = 0
+        if self.settings.get("enabled") and not any(
+            getattr(handler, "baseFilename", None) == str(ROOT / "runtime" / "social.log")
+            for handler in logger.handlers
+        ):
+            path = ROOT / "runtime" / "social.log"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            handler = RotatingFileHandler(path, maxBytes=512_000, backupCount=2, encoding="utf-8")
+            handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+            logger.addHandler(handler)
 
     def tick(self, now, schedule):
+        if self.pending is not None:
+            if not self.pending.done():
+                return
+            if self.pending.result():
+                self.checked_date = self.pending_date
+            else:
+                self.retry_at = now + RETRY_SECONDS
+            self.pending = None
+        if now < self.retry_at:
+            return
         if not self.settings.get("enabled") or schedule["phase"] != "live" or schedule.get("ending"):
             return
         if now - schedule.get("started_at", 0) < CLIP_SECONDS:
@@ -210,16 +280,27 @@ class DailySocialPost:
             return
         if not bluesky_configured(self.settings):
             return
-        self.checked_date = today
-        self.worker.submit(self.publish, today, dict(schedule))
+        self.pending_date = today
+        self.pending = self.worker.submit(self.publish, today, dict(schedule))
 
     def publish(self, today, schedule):
         try:
             publish_clip(self.metadata, schedule["game"], schedule, day=today)
         except requests.RequestException as error:
-            logger.warning("Daily social clip request failed (%s).", type(error).__name__)
+            frames = traceback.extract_tb(error.__traceback__)
+            operation = next((frame.name for frame in reversed(frames) if frame.filename.endswith("social.py")), "publish")
+            request = error.request
+            host = urlsplit(request.url).hostname if request is not None and request.url else None
+            status = error.response.status_code if error.response is not None else None
+            detail = f"{operation}: {type(error).__name__} contacting {host or 'the service'}"
+            if status is not None:
+                detail += f" (HTTP {status})"
         except Exception as error:
-            logger.warning("Daily social clip failed: %s", error)
+            detail = f"{type(error).__name__}: {error}"
+        else:
+            return True
+        logger.warning("Daily social clip for %s failed: %s. Retry in %s seconds.", today, detail, RETRY_SECONDS)
+        return False
 
 
 def main():

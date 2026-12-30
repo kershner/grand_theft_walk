@@ -122,7 +122,7 @@ def cheat_options(state):
 
 
 def command_supported(state, name):
-    if name == "cheat":
+    if name == "cheats":
         return bool(cheat_options(state))
     capability = COMMAND_CAPABILITIES.get(name)
     if capability is None:
@@ -194,10 +194,10 @@ class WalkerControl:
                     raise ValueError("Use !radio <on|off|next|prev|random>.")
                 settings["radio"] = dict(control_request(), action=args[0],
                                           session=state.get("session", state.get("pid", "controller")))
-            elif name == "cheat":
+            elif name == "cheats":
                 options = cheat_options(state)
                 if len(args) != 2 or args[1] not in options.get(args[0], ()):
-                    raise ValueError("Use !cheat to see the available options.")
+                    raise ValueError("Use !cheats to see the available options.")
                 settings[args[0]] = dict(control_request(), mode=args[1], session=state.get("session"))
             elif name == "explode":
                 if args:
