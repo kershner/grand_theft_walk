@@ -27,7 +27,7 @@ VIEW_COMMANDS = {"up", "down", "center"}
 MOVEMENT_COMMANDS = DIRECTIONS | {"walk", "stop", "jump", "drop", "center"}
 COMMAND_CAPABILITIES = {"up": "view", "down": "view", "center": "view",
                         "jump": "jump", "drop": "ledge_drop", "respawn": "respawn", "camera": "first_person",
-                        "radio": "radio"}
+                        "radio": "radio", "explode": "explode"}
 DEFAULTS = {
     "walking": False,
     "protection": True,
@@ -103,7 +103,7 @@ def read_controls(path, settings):
     for key, default in DEFAULTS.items():
         if isinstance(default, bool) and isinstance(requested.get(key), bool):
             settings[key] = requested[key]
-    for key in ("steering", "jump", "view", "respawn", "radio"):
+    for key in ("steering", "jump", "view", "respawn", "radio", "crowds", "weather", "time", "traffic", "explode"):
         if isinstance(requested.get(key), dict):
             settings[key] = requested[key]
 
@@ -112,13 +112,24 @@ class UnsupportedCommandError(RuntimeError):
     """The active backend does not implement the requested command."""
 
 
+def cheat_options(state):
+    return {
+        name: state[key] for name, key in (
+            ("crowds", "crowd_options"), ("weather", "weather_options"),
+            ("time", "time_options"), ("traffic", "traffic_options"),
+        ) if state.get(key)
+    }
+
+
 def command_supported(state, name):
+    if name == "cheat":
+        return bool(cheat_options(state))
     capability = COMMAND_CAPABILITIES.get(name)
     if capability is None:
         return True
     capabilities = state.get("capabilities")
     if capabilities is None:
-        if name == "radio":
+        if name in {"radio", "explode"}:
             return False
         # Preserve the original San Andreas protocol before capability reports.
         return state.get("game", "san_andreas") == "san_andreas"
@@ -183,6 +194,15 @@ class WalkerControl:
                     raise ValueError("Use !radio <on|off|next|prev|random>.")
                 settings["radio"] = dict(control_request(), action=args[0],
                                           session=state.get("session", state.get("pid", "controller")))
+            elif name == "cheat":
+                options = cheat_options(state)
+                if len(args) != 2 or args[1] not in options.get(args[0], ()):
+                    raise ValueError("Use !cheat to see the available options.")
+                settings[args[0]] = dict(control_request(), mode=args[1], session=state.get("session"))
+            elif name == "explode":
+                if args:
+                    raise ValueError("Use !explode without arguments.")
+                settings["explode"] = dict(control_request(), session=state.get("session"))
             elif name == "camera":
                 settings["first_person"] = (
                     args[0] == "first"

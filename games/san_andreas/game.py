@@ -24,6 +24,13 @@ logger = logging.getLogger(__name__)
 LOOK_MULTIPLIER = -1
 PLAYER_INFO = 0xB7CD98
 CHEATS = 0x969130
+PED_DENSITY = 0x8D2530  # CPopulation::PedDensityMultiplier.
+CROWD_THEME_BRIDGE = "GTW.BackgroundInput.asi"
+ENVIRONMENT_ADDRESSES = {
+    "weather": (0xC81320, 0xC8131C, (0, 4, 8, 9)),
+    "time": (0xB70153, 0xB70152),
+    "traffic": 0x8A5B20,
+}
 CITIES_UNLOCKED = 0xB79000 + (181 - 120) * 4
 ZONES_REVEALED = 0xBA372C
 ZONES_VISITED = 0xBA3730

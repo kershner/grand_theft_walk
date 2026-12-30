@@ -303,6 +303,84 @@ static void radio_update(void) {
     GTWRadio.frames++;
 }
 
+/* Classic cheat functions must run on the game thread. */
+__declspec(dllexport) struct {
+    volatile LONG action;
+    volatile DWORD issued;
+} GTWCrowdAction;
+
+static void crowd_theme_update(void) {
+    LONG action;
+    if (!GTWCrowdAction.action || !playable()) return;
+    action = InterlockedExchange(&GTWCrowdAction.action, 0);
+    if (GetTickCount() - GTWCrowdAction.issued >= 1000) return;
+    if (action == 3 && GTWInput.game == 3)
+        ((void (__cdecl *)(void))0x491280)(); /* GTA III 1.1 MayhemCheat */
+    else if (action == 3 && GTWInput.game == 2) {
+        const char *key;
+        for (key = "FIGHTFIGHTFIGHT"; *key; key++) {
+            /* The stock x86 function takes the pad in ECX and pops the key. */
+            __asm__ volatile ("pushl %0; call *%1"
+                : : "r"((int)*key), "r"(0x4ABD20), "c"(0x7DBCB0)
+                : "eax", "edx", "memory", "cc");
+        }
+    } else if (action == 3 && GTWInput.game == 1)
+        ((void (__cdecl *)(void))0x439B20)(); /* San Andreas MayhemCheat */
+    else if (action == 1 && GTWInput.game == 1)
+        ((void (__cdecl *)(void))0x4391D0)(); /* ElvisLivesCheat */
+    else if (action == 2 && GTWInput.game == 1)
+        ((void (__cdecl *)(void))0x439230)(); /* BeachPartyCheat */
+}
+
+#include "explode.h"
+
+__declspec(dllexport) ExplodeRequest GTWExplode;
+
+static void explode_update(void) {
+    static const struct {
+        DWORD pool, stride, type, health, created, slot;
+    } layouts[] = {
+        {0xB74494, 0xA18, 0x590, 0x4C0, 0x4A4, 0xA4}, /* San Andreas */
+        {0xA0FDE4, 0x5DC, 0x29C, 0x204, 0x1F8, 0x80}, /* Vice City */
+        {0x943294, 0x5A8, 0x284, 0x200, 0x1F4, 0x74}, /* GTA III */
+    };
+    const DWORD game = GTWInput.game;
+    uintptr_t *pool;
+    ExplodeTargets targets = {0};
+    DWORD i;
+    if (!playable() || game < 1 || game > 3 || !explode_requested(&GTWExplode, GetTickCount())) return;
+    pool = *(uintptr_t **)layouts[game - 1].pool;
+    if (!pool || !pool[0] || !pool[1] || pool[2] > 4096) return;
+    for (i = 0; i < pool[2]; i++) {
+        uintptr_t car = pool[0] + layouts[game - 1].stride * i;
+        const float *position;
+        if (((const BYTE *)pool[1])[i] & 0x80) continue;
+        if (*(DWORD *)(car + layouts[game - 1].type) != 0 ||
+            !(*(float *)(car + layouts[game - 1].health) > 0) ||
+            *(BYTE *)(car + layouts[game - 1].created) == 2) continue;
+        if (game == 1) {
+            uintptr_t matrix = *(uintptr_t *)(car + 0x14);
+            position = (const float *)(matrix ? matrix + 0x30 : car + 4);
+        } else {
+            position = (const float *)(car + 0x34);
+        }
+        explode_consider(&targets, car, position[0] - GTWExplode.x,
+                         position[1] - GTWExplode.y, position[2] - GTWExplode.z);
+    }
+    for (i = 0; i < EXPLODE_CAP && targets.car[i]; i++) {
+        uintptr_t car = targets.car[i];
+        uintptr_t blow_up = *(uintptr_t *)(*(uintptr_t *)car + layouts[game - 1].slot);
+        /* Native thiscall, with a second stack argument in San Andreas. */
+        if (game == 1) {
+            __asm__ volatile ("pushl $0; pushl $0; call *%0" : : "r"(blow_up), "c"(car)
+                              : "eax", "edx", "memory", "cc");
+        } else {
+            __asm__ volatile ("pushl $0; call *%0" : : "r"(blow_up), "c"(car)
+                              : "eax", "edx", "memory", "cc");
+        }
+    }
+}
+
 static void __cdecl update(void) {
     DWORD bits, x, y, foreground_pid = 0;
     LONG dx, dy;
@@ -314,6 +392,8 @@ static void __cdecl update(void) {
     swim_respawn_update();
     terrain_update(playable());
     radio_update();
+    crowd_theme_update();
+    explode_update();
     x = GTWInput.mouse_x;
     y = GTWInput.mouse_y;
     dx = (LONG)(x - last_x);

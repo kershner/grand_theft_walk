@@ -1,0 +1,69 @@
+"""Session-local overrides for ambient pedestrian density."""
+
+import struct
+
+from core.runtime import request_expired
+from core.winmemory import RuntimeChanges, k32, module_export
+
+
+MODES = {"sparse": (.35, 1), "normal": (1.0, 0), "busy": (1.5, 2)}
+ACTIONS = {"elvis": 1, "beach": 2, "panic": 3}
+
+
+class Crowds:
+    def __init__(self, memory, backend, session):
+        self.memory = memory
+        self.session = session
+        config = vars(backend)
+        self.address = config.get("PED_DENSITY")
+        self.bridge = self.find_export(config.get("BRIDGE"), "GTWCrowds")
+        self.theme = self.find_export("GTW.BackgroundInput.asi", "GTWCrowdAction") if self.address else None
+        self.options = list(MODES) if self.address or self.bridge else []
+        if self.theme:
+            self.options.append("panic")
+            if config.get("CROWD_THEME_BRIDGE"):
+                self.options.extend(("elvis", "beach"))
+        self.changes = RuntimeChanges(memory)
+        self.mode = "normal"
+        self.last_request = None
+
+    def find_export(self, bridge, symbol):
+        if bridge:
+            try:
+                module = self.memory.module(bridge)
+                if module is not None:
+                    return module_export(self.memory, module, symbol, 8)
+            except (OSError, ValueError, RuntimeError):
+                pass  # Older bridges do not export the optional crowds control.
+        return None
+
+    def tick(self, request, playable):
+        if not self.options:
+            return
+        if (playable and request and request.get("session") == self.session
+                and request.get("id") != self.last_request and not request_expired(request)
+                and request.get("mode") in self.options):
+            mode = request["mode"]
+            if mode in ACTIONS:
+                self.memory.write(self.theme, struct.pack("<II", ACTIONS[mode], k32.GetTickCount() & 0xffffffff))
+            elif mode != self.mode:
+                if self.address:
+                    errors = self.changes.restore()
+                    if errors:
+                        raise OSError(", ".join(errors))
+                    if mode != "normal":
+                        baseline = self.memory.unpack(self.address, "f")[0]
+                        self.changes.patch(self.address, struct.pack("<f", baseline * MODES[mode][0]))
+                elif mode == "normal":
+                    self.memory.write(self.bridge, bytes(8))
+                self.mode = mode
+            self.last_request = request["id"]
+        if self.bridge and self.mode != "normal" and playable:
+            self.memory.write(self.bridge, struct.pack("<II", MODES[self.mode][1], k32.GetTickCount() & 0xffffffff))
+
+    def close(self):
+        if self.bridge:
+            self.memory.write(self.bridge, bytes(8))
+        if self.theme:
+            self.memory.write(self.theme, bytes(8))
+        return self.changes.restore()

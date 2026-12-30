@@ -494,6 +494,21 @@ class ScheduledBroadcastTests(StateTestCase):
         self.assertTrue(schedule.start(opening))
         self.assertEqual(schedule.opening_seconds, schedule.poster_seconds)
 
+    def test_force_start_skips_overnight_wait_and_opening_countdown(self):
+        now = self.at('2026-11-26T01:00:00')
+        opening = self.at('2026-11-26T09:00:00')
+        schedule = self.schedule(now)
+        schedule.request_start(now, force_start=True)
+        self.assertTrue(schedule.can_start_now(now))
+        self.assertEqual(schedule.data['next_start_at'], now)
+        self.assertEqual(schedule.opening_seconds, 0)
+        schedule.preparing(now)
+        self.assertTrue(schedule.starting(now))
+        self.assertTrue(schedule.start(now))
+        self.assertNotIn('force_start', schedule.data)
+        self.assertFalse(schedule.can_start_now(now))
+        self.assertEqual(schedule.allowed_start(now), opening)
+
     def test_saved_overnight_wait_is_preserved(self):
         from core.files import write_state
         now = self.at('2026-11-26T00:30:00')

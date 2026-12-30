@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "explode.h"
 
 #define EXPORT __declspec(dllexport)
 #define SCRIPT_CALL 0x1C2A23
@@ -142,6 +143,9 @@ EXPORT volatile uint32_t GTWIVLedgeReleases;
 EXPORT volatile RespawnRequest GTWIVRespawn;
 EXPORT volatile Modifier GTWIVProtection;
 EXPORT volatile Modifier GTWIVPeaceful;
+EXPORT volatile Modifier GTWCrowds;
+EXPORT volatile Modifier GTWEnvironment[3]; /* weather, clock, traffic */
+EXPORT ExplodeRequest GTWExplode;
 static uintptr_t game;
 static NativeLookup lookup;
 static ScriptTick scripts;
@@ -907,6 +911,34 @@ static void read_world(World *world)
     }
 }
 
+static void explode_nearby(const World *world)
+{
+    static const float probes[][2] = EXPLODE_PROBES;
+    ExplodeTargets targets = {0};
+    float x, y, z;
+    size_t i;
+    if (!(world->flags & WORLD_LOADED) ||
+        world->flags & (WORLD_BLOCKED | WORLD_VEHICLE | WORLD_MISSION | WORLD_SAVING) ||
+        !explode_requested(&GTWExplode, world->heartbeat)) return;
+    native(GET_CHAR_COORDINATES, 4, world->ped, (uintptr_t)&x, (uintptr_t)&y, (uintptr_t)&z);
+    for (i = 0; i < sizeof(probes) / sizeof(*probes); i++) {
+        const uintptr_t args[] = {
+            float_arg(x + probes[i][0]), float_arg(y + probes[i][1]), float_arg(z),
+            float_arg(EXPLODE_RADIUS), 0, 70
+        };
+        uint32_t car = invoke_native(0x2CB303F8, 6, args); /* GET_CLOSEST_CAR */
+        uint32_t model = 0;
+        float car_x, car_y, car_z;
+        if (!car || N1(0x2AAB340A, car) || N1(0x7A422E14, car)) continue;
+        N2(0x5FF84497, car, &model); /* GET_CAR_MODEL */
+        if (!N1(0x6EA92FD5, model)) continue; /* IS_THIS_MODEL_A_CAR */
+        native(0x2D432EAB, 4, car, (uintptr_t)&car_x, (uintptr_t)&car_y, (uintptr_t)&car_z);
+        explode_consider(&targets, car, car_x - x, car_y - y, car_z - z);
+    }
+    for (i = 0; i < EXPLODE_CAP && targets.car[i]; i++)
+        native(0x505518A2, 3, targets.car[i], 1, 0, 0); /* EXPLODE_CAR */
+}
+
 static void __cdecl sample_tick(void)
 {
     scripts();
@@ -916,6 +948,35 @@ static void __cdecl sample_tick(void)
     world.city_access = -1;
     world.location = (Location){ .weekday = -1, .clock_minutes = -1, .weather = -1 };
     read_world(&world);
+    explode_nearby(&world);
+    static BOOL crowds_override;
+    uint32_t crowds = GTWCrowds.enabled;
+    BOOL adjust_crowds = (world.flags & WORLD_LOADED) && !(world.flags & WORLD_BLOCKED) &&
+                         crowds && world.heartbeat - GTWCrowds.heartbeat < 1000;
+    if (adjust_crowds || crowds_override) {
+        float density = adjust_crowds ? (crowds == 1 ? .35f : 1.5f) : 1.0f;
+        N1(0x540F2DF7, float_arg(density));  /* SET_PED_DENSITY_MULTIPLIER */
+        N1(0x3F0022F7, float_arg(density));  /* SET_SCENARIO_PED_DENSITY_MULTIPLIER */
+    }
+    crowds_override = adjust_crowds;
+    static BOOL traffic_override;
+    BOOL environment_ready = (world.flags & WORLD_LOADED) && !(world.flags & WORLD_BLOCKED);
+    if (environment_ready) {
+        static const uint32_t weather_types[] = {0, 3, 4, 6};
+        uint32_t weather = InterlockedExchange((volatile LONG *)&GTWEnvironment[0].enabled, 0);
+        uint32_t hour = InterlockedExchange((volatile LONG *)&GTWEnvironment[1].enabled, 0);
+        if (weather && weather <= 4 && world.heartbeat - GTWEnvironment[0].heartbeat < 1000)
+            N1(0x63737D31, weather_types[weather - 1]); /* FORCE_WEATHER_NOW */
+        if (hour && hour <= 24 && world.heartbeat - GTWEnvironment[1].heartbeat < 1000)
+            N2(0x52100540, hour - 1, 0); /* SET_TIME_OF_DAY */
+    }
+    uint32_t traffic = GTWEnvironment[2].enabled;
+    BOOL adjust_traffic = environment_ready && traffic && world.heartbeat - GTWEnvironment[2].heartbeat < 1000;
+    if (adjust_traffic || traffic_override) {
+        float density = adjust_traffic ? (traffic == 1 ? .35f : 1.5f) : 1.0f;
+        N1(0x0AA73A12, float_arg(density)); /* SET_CAR_DENSITY_MULTIPLIER */
+    }
+    traffic_override = adjust_traffic;
     read_location(&world);
     uintptr_t player_info = player_info_pointer();
     uintptr_t ped = player_info ? *(uintptr_t *)(player_info + PLAYER_PED) : 0;

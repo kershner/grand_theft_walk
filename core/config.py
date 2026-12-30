@@ -162,6 +162,9 @@ class BroadcastSchedule:
         opening, cutoff = self.window(now)
         return now if now < cutoff.timestamp() else (opening + timedelta(days=1)).timestamp()
 
+    def can_start_now(self, now):
+        return bool(self.data.get('force_start')) or self.allowed_start(now) == now
+
     @property
     def is_final_block(self):
         return self.data['blocks_completed'] == self.BLOCKS_PER_DAY - 1
@@ -237,7 +240,9 @@ class BroadcastSchedule:
         self.data.pop('ending', None)
         self.data.pop('transition', None)
         opening = self.opening_seconds
-        earliest = self.allowed_start(max(now, self.data['deadline']))
+        earliest = max(now, self.data['deadline'])
+        if not self.data.get('force_start'):
+            earliest = self.allowed_start(earliest)
         completed = 0
         if 'broadcast_started_at' in self.data and earliest >= self.next_opening():
             self.data.pop('broadcast_started_at')
@@ -277,7 +282,7 @@ class BroadcastSchedule:
         self.save()
 
     def starting(self, now):
-        if self.data['phase'] != 'starting' and self.allowed_start(now) != now:
+        if self.data['phase'] != 'starting' and not self.can_start_now(now):
             self.data.update(phase='break', deadline=now)
             self.refresh(now)
             return False
@@ -303,7 +308,7 @@ class BroadcastSchedule:
         self.save()
 
     def start(self, now):
-        if 'broadcast_started_at' not in self.data and self.allowed_start(now) != now:
+        if 'broadcast_started_at' not in self.data and not self.can_start_now(now):
             self.refresh(now)
             return False
         self.data.setdefault('broadcast_started_at', now)
@@ -319,12 +324,13 @@ class BroadcastSchedule:
         self.data.pop('ending', None)
         self.data.pop('transition', None)
         self.data.pop('skip_countdown', None)
+        self.data.pop('force_start', None)
         self.save()
         return True
 
     def retry(self, now, reason):
         """Pause live gameplay or keep the countdown running during a retry."""
-        if 'broadcast_started_at' not in self.data and self.allowed_start(now) != now:
+        if 'broadcast_started_at' not in self.data and not self.can_start_now(now):
             self.interrupt(now, reason)
             return False
         if self.data['phase'] == 'live':
@@ -337,6 +343,7 @@ class BroadcastSchedule:
         self.save()
 
     def finish(self, now):
+        self.data.pop('force_start', None)
         opening = self.next_opening()
         day = self.window(self.allowed_start(max(now, opening)))[0].date()
         lineup = self.daily_lineup(day, self.data['lineup'], self.BLOCKS_PER_DAY)
@@ -346,11 +353,13 @@ class BroadcastSchedule:
         self.refresh(now)
 
     def interrupt(self, now, reason='Broadcast interrupted; retrying a full game', game=None):
-        deadline = max(now, self.data['deadline']) if self.data['phase'] == 'overnight' else now
+        deadline = (max(now, self.data['deadline'])
+                    if self.data['phase'] == 'overnight' and not self.data.get('force_start') else now)
         self.data.update(phase='break', deadline=deadline, reason=reason, slot_id=uuid.uuid4().hex)
         self.refresh(now, game)
 
-    def request_start(self, now, game=None, *, skip_countdown=False):
+    def request_start(self, now, game=None, *, skip_countdown=False, force_start=False):
+        skip_countdown = skip_countdown or force_start
         if self.data['phase'] == 'starting':
             if (skip_countdown and game in (None, self.data['game'])
                     and now < self.data['next_start_at']):
@@ -363,6 +372,8 @@ class BroadcastSchedule:
             self.data.pop(key, None)
         if skip_countdown:
             self.data['skip_countdown'] = True
+        if force_start:
+            self.data['force_start'] = True
         self.interrupt(now, 'Starting the requested broadcast', game)
 
     def upcoming(self, now, count=8):

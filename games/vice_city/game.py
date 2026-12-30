@@ -36,6 +36,12 @@ JUMP_KEY = 32  # Space; avoid the game's hardcoded replay shortcuts.
 PLAYER_INFO = 0x94AD28
 PED_POOL = 0x97F2AC
 PED_SIZE = 0x6D8
+PED_DENSITY = 0x694DC0  # CPopulation::PedDensityMultiplier.
+ENVIRONMENT_ADDRESSES = {
+    "weather": (0xA10AAA, 0xA10A2E, (0, 1, 2, 3)),
+    "time": (0xA10B6B, 0xA10B92),
+    "traffic": 0x686FC8,
+}
 CAMERA = 0x7E4688
 MENU = 0x869630
 PAD = 0x7DBCB0

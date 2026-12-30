@@ -19,6 +19,7 @@ from core.runtime import (
     UnsupportedCommandError,
     WalkerControl,
     chat_ready,
+    cheat_options,
     command_supported,
     mission_distance,
     require_command,
@@ -40,6 +41,8 @@ HELP = {
     "jump": "!jump (!j) • High jump. Must be on foot and grounded.",
     "respawn": "!respawn • 60-second respawn vote. !yes / !no; ties fail.",
     "radio": f"!radio [on|off|next|prev|random] • Random toggles {RANDOM_INTERVAL_SECONDS / 60:g}-min station changes. Next/prev keep the timer; on/off disable random.",
+    "cheat": "!cheat • List environmental cheats. Use !cheat help <category> for options.",
+    "explode": "!explode • Blow up as many as 3 cars within 25 meters while on foot.",
     "yes": "!yes • Vote yes.",
     "no": "!no • Vote no.",
     "mission": "!mission • Show the mission and distance.",
@@ -389,6 +392,29 @@ class ChatBot:
             )
             return f"Commands: {available} • Type !help <cmd> for details."
         require_command(state, name)
+        if name == "cheat":
+            available = cheat_options(state)
+            category = args[-1] if len(args) == 2 and args[0] == "help" else next(iter(args), "")
+            options = available.get(category)
+            if not options:
+                return f"Cheats: {', '.join(available)} • Type !cheat help <category> for options."
+            if len(args) != 2 or args[0] != category or args[1] not in options:
+                description = {
+                    "crowds": "Change pedestrian density. Normal restores the usual density.",
+                    "weather": "Set the current weather.",
+                    "time": "Set the clock once. Dawn is 06:00, noon 12:00, dusk 18:00, midnight 00:00.",
+                    "traffic": "Change ambient vehicle spawning. Normal restores the usual density.",
+                }[category]
+                help_text = f"!cheat {category} <{'|'.join(options)}> • {description}"
+                if "beach" in options:
+                    help_text += " Elvis and beach toggle native themes. Beach also changes clothes, weather, and traffic."
+                if "panic" in options:
+                    help_text += " Panic starts pedestrian fights. Reload for a clean reset."
+                return help_text
+            self.control.request(name, args, expected_session=state.get("session"))
+            if activity:
+                self._note_command()
+            return f"{category.capitalize()} change requested: {args[1]}."
         if name == "vote":
             if len(args) == 1 and args[0] in ("1", "2", "3"):
                 if activity:
@@ -429,6 +455,8 @@ class ChatBot:
 
     def _execute(self, name, args):
         settings = self.control.request(name, args)
+        if name == "explode":
+            return "Car explosion requested."
         if name in {"walk", "stop"}:
             return "Autowalk toggled"
         if name == "camera":

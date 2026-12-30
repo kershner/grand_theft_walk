@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include "explode.h"
 #ifdef __TINYC__
 /* The bundled TCC's Win64 math.h uses unsupported x87 constraints. */
 double __cdecl sin(double);
@@ -71,6 +72,9 @@ __declspec(dllexport) CheckpointState GTWCheckpoint;
 __declspec(dllexport) RespawnState GTWRespawn;
 __declspec(dllexport) PlayerOption GTWProtection;
 __declspec(dllexport) PlayerOption GTWPeaceful;
+__declspec(dllexport) PlayerOption GTWCrowds;
+__declspec(dllexport) PlayerOption GTWEnvironment[3]; /* weather, clock, traffic */
+__declspec(dllexport) ExplodeRequest GTWExplode;
 
 static void (*native_init)(uint64_t);
 static void (*native_push)(uint64_t);
@@ -536,6 +540,27 @@ static void update_first_person(const WorldState *world, DWORD now) {
         CALL(0x07E5B515DB0636FC, 1, 0, 0, 1, 0);
 }
 
+static void explode_nearby(const WorldState *world, DWORD now) {
+    static const float probes[][2] = EXPLODE_PROBES;
+    ExplodeTargets targets = {0};
+    size_t i;
+    if (!(world->flags & LOADED) || world->flags & (PAUSED | BLOCKED | VEHICLE | DEAD | SWITCHING) ||
+        !explode_requested(&GTWExplode, now)) return;
+    for (i = 0; i < sizeof(probes) / sizeof(*probes); i++) {
+        DWORD car = INT(0xF73EB622C4F1689B, /* GET_CLOSEST_VEHICLE */
+                        float_arg(world->position.x + probes[i][0]),
+                        float_arg(world->position.y + probes[i][1]),
+                        float_arg(world->position.z), float_arg(EXPLODE_RADIUS), 0, 70);
+        if (!car || INT(0x5F9532F3B5CC2551, car, 0) || INT(0x0A7B270912999B3C, car) ||
+            !INT(0x7F6DB52EEFC96DF8, INT(0x9F47B058362C84B5, car))) continue;
+        Vector point = VECTOR(0x3FEF770D40960D5A, car, 1);
+        explode_consider(&targets, car, point.x - world->position.x,
+                        point.y - world->position.y, point.z - world->position.z);
+    }
+    for (i = 0; i < EXPLODE_CAP && targets.car[i]; i++)
+        CALL(0xBA71116ADF5B514C, targets.car[i], 1, 0); /* EXPLODE_VEHICLE */
+}
+
 static void script_main(void) {
     WorldState world = {0};
     GTWInput.status = 1;
@@ -554,6 +579,29 @@ static void script_main(void) {
             return;
         }
         update_peaceful(&world, now);
+        explode_nearby(&world, now);
+        if ((world.flags & LOADED) && !(world.flags & (PAUSED | BLOCKED | SWITCHING))) {
+            static const char *weather_types[] = {"CLEAR", "CLOUDS", "RAIN", "FOGGY"};
+            DWORD weather = InterlockedExchange((volatile LONG *)&GTWEnvironment[0].enabled, 0);
+            DWORD hour = InterlockedExchange((volatile LONG *)&GTWEnvironment[1].enabled, 0);
+            DWORD traffic = GTWEnvironment[2].enabled;
+            if (weather && weather <= 4 && now - GTWEnvironment[0].heartbeat < 1000)
+                CALL(0x29B487C359E19889, PTR(weather_types[weather - 1])); /* SET_WEATHER_TYPE_NOW */
+            if (hour && hour <= 24 && now - GTWEnvironment[1].heartbeat < 1000)
+                CALL(0x47C3B5848C3E45D8, hour - 1, 0, 0); /* SET_CLOCK_TIME */
+            if (traffic && now - GTWEnvironment[2].heartbeat < 1000) {
+                uint64_t density = float_arg(traffic == 1 ? .35f : 1.5f);
+                CALL(0x245A6883D966D537, density); /* SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME */
+                CALL(0xB3B3359379FE77D3, density); /* SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME */
+            }
+        }
+        DWORD crowds = GTWCrowds.enabled;
+        if ((world.flags & LOADED) && !(world.flags & (PAUSED | BLOCKED | SWITCHING)) &&
+            crowds && now - GTWCrowds.heartbeat < 1000) {
+            uint64_t density = float_arg(crowds == 1 ? .35f : 1.5f);
+            CALL(0x95E3D6257B166CF2, density);  /* SET_PED_DENSITY_MULTIPLIER_THIS_FRAME */
+            CALL(0x7A556143A1C03898, density, density);  /* SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME */
+        }
         restore_checkpoint(&world, now);
         update_input(&world, now);
         update_first_person(&world, now);

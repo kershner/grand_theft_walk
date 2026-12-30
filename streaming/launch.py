@@ -61,6 +61,7 @@ def main(argv=None):
     parser.add_argument("--game", choices=GAMES, help="Choose the first game in the rotation")
     parser.add_argument("--start-now", action="store_true", help="Request the opening countdown as soon as the schedule allows")
     parser.add_argument("--skip-countdown", action="store_true", help="Request a launch without the opening countdown")
+    parser.add_argument("--force-start", action="store_true", help="Start outside the schedule window and skip the opening countdown")
     parser.add_argument("--dry-run", action="store_true", help="Show selection without starting apps or accessing Twitch")
     parser.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -89,7 +90,8 @@ def main(argv=None):
     with process_mutex('Local\\GrandTheftWalkManager', '', existing_ok=True) as available:
         if not available:
             write_state(ROOT / 'runtime/launch-request',
-                        {'mode': mode, 'game': args.game, 'skip_countdown': args.skip_countdown})
+                        {'mode': mode, 'game': args.game, 'skip_countdown': args.skip_countdown,
+                         'force_start': args.force_start})
             print('Grand Theft Walk is already running; showing its console and requesting startup.')
             return
     if mode == 'prod':
@@ -115,12 +117,14 @@ def main(argv=None):
             command.append('--start-now')
         if args.skip_countdown:
             command.append('--skip-countdown')
+        if args.force_start:
+            command.append('--force-start')
         elevate(command, ROOT)
         return
     show_console()
     configure_logging(ROOT / "runtime", log_name="stream")
     run_session(params, args.parameters, args.game, mode, start_now=args.start_now,
-                skip_countdown=args.skip_countdown)
+                skip_countdown=args.skip_countdown, force_start=args.force_start)
 
 
 class ManagedGames:
@@ -274,7 +278,8 @@ def recover_session(schedule, games, obs, reason, now):
             logger.error('Waiting for OBS to reconnect; session time is preserved.')
 
 
-def run_session(params, parameters_path, game, mode='prod', *, start_now=False, skip_countdown=False):
+def run_session(params, parameters_path, game, mode='prod', *, start_now=False, skip_countdown=False,
+                force_start=False):
     """Keep OBS and chat running across the day's game changes."""
     from chat.oauth import OAuthTokens
     from chat.twitch import StreamMetadata, TwitchSchedule, offline_title
@@ -296,8 +301,8 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
         except (OSError, ValueError, KeyError, RuntimeError):
             resume_live = False
         schedule = BroadcastSchedule(params, mode, game, path=schedule_path, resume_live=resume_live)
-        if start_now or skip_countdown:
-            schedule.request_start(time.time(), game, skip_countdown=skip_countdown)
+        if start_now or skip_countdown or force_start:
+            schedule.request_start(time.time(), game, skip_countdown=skip_countdown, force_start=force_start)
             if game is not None and schedule.data['game'] != game:
                 raise RuntimeError(f"The saved rotation cannot start with {get_game(game).title} in the current slot.")
         games = ManagedGames(params)
@@ -387,7 +392,8 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
                         logger.warning('Restart the dev session to select %s.', get_game(request['game']).title)
                     else:
                         schedule.request_start(now, request.get('game'),
-                                               skip_countdown=request.get('skip_countdown', False))
+                                               skip_countdown=request.get('skip_countdown', False),
+                                               force_start=request.get('force_start', False))
                         if request.get('game') not in (None, schedule.data['game']):
                             logger.warning('The current slot remains %s. The request for %s was not applied.',
                                            get_game(schedule.data['game']).title, get_game(request['game']).title)
@@ -520,7 +526,7 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
                         services_ready = all(state_exists(Path(service.args[service.args.index('--ready-record') + 1]))
                                              for service in services)
                         if (now >= schedule.data['next_start_at'] - schedule.opening_seconds and services_ready
-                                and schedule.allowed_start(now) == now):
+                                and schedule.can_start_now(now)):
                             schedule.preparing(now)
                             if not schedule.starting(time.time()):
                                 continue

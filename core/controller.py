@@ -22,6 +22,8 @@ from core.exploration import ExploreNavigator
 from core.files import NavigationHistory, read_state, write_state
 from core.missions import MissionSystem
 from core.radio import Radio
+from core.crowds import Crowds
+from core.environment import Environment
 from core.navigation import SmoothTurn, WaterMap, angle_delta, forward_displacement
 from core.runtime import DEFAULTS, DIRECTIONS, MAX_INPUT_AMOUNT, control_request, read_controls, request_expired
 from core.terrain import RECOVERY_FORWARD_DISTANCE, RECOVERY_STEPS, NativeTerrain, TerrainNavigator, WalkingPilot
@@ -632,6 +634,8 @@ class Controller:
         self.state_dir = args.state_dir
         self.control_path = self.state_dir / "control"
         self.session = uuid.uuid4().hex
+        self.crowds = Crowds(mem, backend, self.session)
+        self.environment = Environment(mem, backend, self.session)
         self.startup_ready = False
         self.protection = backend.RuntimeChanges(mem) if self.capabilities.protection else None
         self.respawn = Respawn(self.game, self.protection, self.session) if self.capabilities.respawn else None
@@ -876,6 +880,10 @@ class Controller:
         )
         self.report['radio'] = self.radio.report() if self.radio else {"supported": False}
         self.report['capabilities']['radio'] = bool(self.radio and self.radio.enabled)
+        self.report['crowd_options'] = self.crowds.options
+        self.report['capabilities']['explode'] = bool(self.environment.explode)
+        self.report.update({f"{category}_options": options
+                            for category, options in self.environment.options.items()})
         navigation = (
             movement.navigator.report()
             if movement.navigator
@@ -996,6 +1004,9 @@ class Controller:
         saving = self.autosave.tick(state, now, self.settings["autosave"] and not respawn_pending) if self.autosave else False
         if self.radio:
             self.radio.tick(self.settings.get('radio'), state, suspended=bool(respawn_pending))
+        cheat_playable = can_control(state) and not (saving or respawn_pending)
+        self.crowds.tick(self.settings.get("crowds"), cheat_playable)
+        self.environment.tick(self.settings, cheat_playable, state.get("position"))
         respawning = self.respawn and self.respawn.tick(respawn_request, state, now, saving=saving)
         if respawning:
             if respawn_request and approved_proposal and self.respawn.last_request == respawn_request['id']:
@@ -1090,6 +1101,11 @@ class Controller:
             if self.autosave:
                 self.autosave.close()
             if self.mem.alive():
+                try:
+                    failures.extend(self.crowds.close())
+                    failures.extend(self.environment.close())
+                except OSError as error:
+                    failures.append(str(error))
                 try:
                     if self.pace:
                         self.pace.tick(self.game.snapshot(), False)
