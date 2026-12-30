@@ -353,6 +353,8 @@ def run_session(params, parameters_path, game, mode='prod', *, start_now=False, 
                         schedule.finish(time.time())
                     else:
                         schedule.interrupt(time.time(), 'Retrying the interrupted game in full')
+                    if force_start:
+                        schedule.request_start(time.time(), game, force_start=True)
                 metadata = StreamMetadata(params, tokens, schedule.data['game'], schedule.path)
                 social = DailySocialPost(metadata, worker)
                 schedule.data['twitch_sync_key'] = sync.key if sync else None
@@ -610,22 +612,26 @@ class OBS:
     def prepare(self, game):
         settings = self.settings
         executable = Path(settings.get("executable", "C:/Program Files/obs-studio/bin/64bit/obs64.exe"))
-        running = any((p.info["name"] or "").lower() == executable.name.lower()
-                      for p in psutil.process_iter(["name"]))
         local = settings.get("host", "127.0.0.1") in ("localhost", "127.0.0.1", "::1")
-        if not running and local:
-            if not executable.is_file():
-                raise RuntimeError(
-                    "OBS executable was not found. Set OBS.executable in parameters.json "
-                    "to the full path of obs64.exe."
-                )
-            command = [str(executable), "--minimize-to-tray", "--disable-missing-files-check", "--disable-updater"]
-            for key, flag in (("profile", "--profile"), ("scene_collection", "--collection")):
-                if settings.get(key):
-                    command.extend([flag, settings[key]])
-            subprocess.Popen(command, cwd=executable.parent)
         deadline = time.monotonic() + float(settings.get("connect_timeout", 60))
+        launched = False
         while True:
+            if local and not launched:
+                running = any((p.info["name"] or "").lower() == executable.name.lower()
+                              for p in psutil.process_iter(["name"]))
+                if not running:
+                    if not executable.is_file():
+                        raise RuntimeError(
+                            "OBS executable was not found. Set OBS.executable in parameters.json "
+                            "to the full path of obs64.exe."
+                        )
+                    command = [str(executable), "--minimize-to-tray", "--disable-missing-files-check",
+                               "--disable-updater"]
+                    for key, flag in (("profile", "--profile"), ("scene_collection", "--collection")):
+                        if settings.get(key):
+                            command.extend([flag, settings[key]])
+                    subprocess.Popen(command, cwd=executable.parent)
+                    launched = True
             try:
                 self.connect()
                 break

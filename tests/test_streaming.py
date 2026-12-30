@@ -89,6 +89,23 @@ class ReadinessTests(StateTestCase):
 
 
 class OBSOwnershipTests(StateTestCase):
+    def test_prepare_launches_obs_if_the_old_process_exits_during_connection_retry(self):
+        obs = OBS({"settle_seconds": 0})
+        client = obs.client = Mock()
+        client.get_stream_status.return_value.output_active = False
+        old = SimpleNamespace(info={"name": "obs64.exe"})
+        with (
+            patch.object(launcher.psutil, "process_iter", side_effect=[[old], []]),
+            patch.object(obs, "connect", side_effect=[ConnectionRefusedError(), None]),
+            patch.object(obs, "disconnect"),
+            patch.object(launcher.time, "sleep"),
+            patch.object(launcher.Path, "is_file", return_value=True),
+            patch.object(launcher, "configure_backgrounds"),
+            patch.object(launcher.subprocess, "Popen") as popen,
+        ):
+            obs.prepare("gta_v")
+        popen.assert_called_once()
+
     def test_poweroff_disconnects_and_requests_normal_obs_exit_even_if_stop_fails(self):
         obs = OBS({})
         client = obs.client = Mock()
