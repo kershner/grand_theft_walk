@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 RANDOM_INTERVAL_SECONDS = 5 * 60  # Change this to set the random station interval.
 TRACK_RECORD = struct.Struct('<3I256s')
 POSITION_RECORD = struct.Struct('<4I')
+TRACK_PROBE = struct.Struct('<4I64s256s')
 # Built-in broadcast stations only: exclude emergency, user tracks, and silence.
 STATIONS = {
     'gta_iii': ('Head Radio', 'Double Clef FM', 'Jah Radio', 'Rise FM', 'Lips 106',
@@ -54,6 +55,8 @@ class Radio:
         self.stations = STATIONS[memory.profile.id]
         self.address = None
         self.track_address = None
+        self.track_probe_address = None
+        self.last_track_probe = None
         self.stream_address = None
         self.position_address = None
         self.cues = {}
@@ -91,6 +94,13 @@ class Radio:
                     self.track_address = module_export(memory, module, 'GTWRadioTrack', TRACK_RECORD.size)
                 except (OSError, RuntimeError, ValueError):
                     pass  # The playback bridge works with or without track metadata.
+            if memory.profile.id == 'gta_v':
+                try:
+                    self.track_probe_address = module_export(
+                        memory, module, 'GTWRadioTrackProbe', TRACK_PROBE.size
+                    )
+                except (OSError, RuntimeError, ValueError):
+                    pass
             if memory.profile.id == 'san_andreas':
                 try:
                     self.stream_address = module_export(memory, module, 'GTWRadioStream', 4)
@@ -173,6 +183,26 @@ class Radio:
         self.mem.write(self.address + 16, struct.pack('<2I', k32.GetTickCount() & 0xFFFFFFFF, self.station))
         self.mem.write(self.address + 12, struct.pack('<I', int(active)))
         self.playing = active and bool(self.mem.u32(self.address + 24))
+        if self.playing and self.track_probe_address is not None:
+            self.log_track_probe()
+        elif not self.on:
+            self.last_track_probe = None
+
+    def log_track_probe(self):
+        try:
+            sequence, *sample = TRACK_PROBE.unpack(self.mem.read(self.track_probe_address, TRACK_PROBE.size))
+            if not sequence or sequence & 1 or sequence != self.mem.u32(self.track_probe_address):
+                return
+        except (OSError, RuntimeError, ValueError):
+            return
+        if sample == self.last_track_probe:
+            return
+        self.last_track_probe = sample
+        text_id, sound_hash, retuning, station, label = sample
+        logger.info('GTA V radio probe: station=%s native_station=%r retuning=%s track_id=%#010x '
+                    'sound_hash=%#010x lookup=%r', self.stations[self.station],
+                    station.partition(b'\0')[0].decode(errors='replace'), bool(retuning), text_id,
+                    sound_hash, label.partition(b'\0')[0].decode(errors='replace'))
 
     def track(self):
         if not (self.on and self.playing):

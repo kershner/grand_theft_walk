@@ -91,11 +91,11 @@ class RadioTests(StateTestCase):
         for game, stations in STATIONS.items():
             with self.subTest(game=game):
                 state = {'radio': dict(supported=True, on=True, playing=True, station=stations[0])}
-                self.assertEqual(song_text(state), stations[0])
+                self.assertEqual(song_text(state), f'Station: {stations[0]}')
                 state['radio'].update(title='Example Song')
-                self.assertEqual(song_text(state), stations[0])
+                self.assertEqual(song_text(state), f'Station: {stations[0]}')
                 state['radio']['playing'] = False
-                self.assertEqual(song_text(state), stations[0])
+                self.assertEqual(song_text(state), f'Station: {stations[0]}')
                 state['radio']['playing'] = True
                 profile = SimpleNamespace(title=game)
                 self.assertNotIn('Radio:', info_text(state, profile, {}))
@@ -113,7 +113,7 @@ class RadioTests(StateTestCase):
         with patch('core.radio.k32.GetTickCount', return_value=1000):
             radio.mem.write(radio.track_address, TRACK_RECORD.pack(2, 0, 900, label))
             state = {'radio': radio.report()}
-            self.assertEqual(song_text(state), 'Example Artist — Example Song (Los Santos Rock Radio)')
+            self.assertEqual(song_text(state), 'Example Artist — Example Song • Station: Los Santos Rock Radio')
             self.assertIn('Now playing: Example Artist — Example Song', info_text(state, profile, {}))
             radio.station = 1
             self.assertNotIn('title', radio.report())
@@ -126,10 +126,10 @@ class RadioTests(StateTestCase):
         radio.stream_address = 0x101100
         radio.on = radio.playing = True
         radio.mem.write(radio.stream_address, struct.pack('<I', 231))
-        self.assertEqual(song_text({'radio': radio.report()}), 'Masta Ace — Me & The Biz (Playback FM)')
+        self.assertEqual(song_text({'radio': radio.report()}), 'Masta Ace — Me & The Biz • Station: Playback FM')
 
         radio.station = 1
-        self.assertEqual(song_text({'radio': radio.report()}), 'K-Rose')
+        self.assertEqual(song_text({'radio': radio.report()}), 'Station: K-Rose')
         radio.station = 0
         radio.mem.write(radio.stream_address, struct.pack('<I', 0xFFFFFFFF))
         self.assertNotIn('title', radio.report())

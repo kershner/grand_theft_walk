@@ -149,10 +149,8 @@ def song_text(state):
     if not radio.get("on"):
         return "The radio is off."
     station = radio.get("station")
-    song = radio_song(radio)
-    if song:
-        return f"{song} ({station})" if station else song
-    return station or ""
+    station_text = f"Station: {station}" if station else ""
+    return " • ".join(filter(None, (radio_song(radio), station_text)))
 
 
 def info_text(state, game, schedule, *, include_radio_station=False):

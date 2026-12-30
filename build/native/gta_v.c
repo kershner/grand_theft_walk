@@ -78,6 +78,11 @@ __declspec(dllexport) PlayerOption GTWEnvironment[3]; /* weather, clock, traffic
 __declspec(dllexport) ExplodeRequest GTWExplode;
 __declspec(dllexport) RadioState GTWRadio = {.protocol = 1, .game = GAME_ID};
 __declspec(dllexport) RadioTrack GTWRadioTrack;
+__declspec(dllexport) struct {
+    volatile LONG sequence;
+    DWORD text_id, sound_hash, retuning;
+    char current_station[64], lookup[256];
+} GTWRadioTrackProbe;
 
 static void (*native_init)(uint64_t);
 static void (*native_push)(uint64_t);
@@ -566,15 +571,23 @@ static void explode_nearby(const WorldState *world, DWORD now) {
 
 static void update_radio_track(DWORD station, DWORD now, const char *station_name) {
     const char *label = NULL;
-    if (station_name && !INT(0xA151A7394A214E65)) { /* IS_RADIO_RETUNING */
+    if (station_name) {
+        DWORD retuning = INT(0xA151A7394A214E65); /* IS_RADIO_RETUNING */
+        InterlockedIncrement(&GTWRadioTrackProbe.sequence);
         const char *current = (const char *)(uintptr_t)CALL(0xF6D733C32076AD03)[0];
-        if (current && !strcmp(current, station_name)) {
-            DWORD text_id = INT(0x50B196FC9ED6545B); /* GET_AUDIBLE_MUSIC_TRACK_TEXT_ID */
-            if (text_id && text_id != UINT32_MAX) {
-                /* Resolve the localized GXT hash, as for street labels. */
-                label = (const char *)(uintptr_t)CALL(0xD0EF8A959B8A4CB9, text_id)[0];
-            }
+        strncpy(GTWRadioTrackProbe.current_station, current ? current : "<null>",
+                sizeof(GTWRadioTrackProbe.current_station) - 1);
+        DWORD text_id = INT(0x50B196FC9ED6545B); /* GET_AUDIBLE_MUSIC_TRACK_TEXT_ID */
+        GTWRadioTrackProbe.text_id = text_id;
+        GTWRadioTrackProbe.sound_hash = INT(0x34D66BC058019CE0, PTR(station_name));
+        GTWRadioTrackProbe.retuning = retuning;
+        if (text_id && text_id != UINT32_MAX) {
+            label = (const char *)(uintptr_t)CALL(0xD0EF8A959B8A4CB9, text_id)[0];
         }
+        strncpy(GTWRadioTrackProbe.lookup, label ? label : "<null>",
+                sizeof(GTWRadioTrackProbe.lookup) - 1);
+        if (retuning || strcmp(GTWRadioTrackProbe.current_station, station_name)) label = NULL;
+        InterlockedIncrement(&GTWRadioTrackProbe.sequence);
     }
     radio_publish_track(&GTWRadioTrack, station, now, label);
 }
