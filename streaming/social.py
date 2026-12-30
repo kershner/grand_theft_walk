@@ -172,7 +172,7 @@ def publish_clip(metadata, game, schedule, day=None):
     state = control.snapshot()
     if not chat_ready(state):
         raise RuntimeError("Gameplay is still loading. Try again when the walker is ready.")
-    caption = info_text(state, control.game, schedule)
+    caption = info_text(state, control.game, schedule, include_radio_station=True)
     location = location_text(state).replace(" • ", ", ")
     alt_text = f"30-second gameplay clip from {control.game.title}"
     alt_text = f"{alt_text}: {location}." if location else f"{alt_text}."

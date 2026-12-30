@@ -1,6 +1,7 @@
 """Radio selection, timed random changes, and native bridge lease contracts."""
 
 import struct
+import json
 import subprocess
 import tempfile
 import time
@@ -8,7 +9,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from core.radio import Radio, STATIONS
+from chat.bot import info_text, song_text
+from core.files import sha256
+from core.radio import POSITION_RECORD, Radio, STATIONS, TRACK_RECORD
+from core.radio_cues import load_cues
 from core.runtime import control_request
 from tests.fixtures import MemoryFixture, StateTestCase, bridge_exports
 
@@ -82,6 +86,85 @@ class RadioTests(StateTestCase):
                 radio.tick(None, self.state(), now=200)
                 self.assertFalse(radio.on or radio.random_mode)
                 self.assertEqual(radio.station, 6)
+
+    def test_song_falls_back_to_each_games_station(self):
+        for game, stations in STATIONS.items():
+            with self.subTest(game=game):
+                state = {'radio': dict(supported=True, on=True, playing=True, station=stations[0])}
+                self.assertEqual(song_text(state), f'{stations[0]} is playing. Track info is unavailable.')
+                profile = SimpleNamespace(title=game)
+                self.assertNotIn('Radio:', info_text(state, profile, {}))
+                self.assertIn(f'Radio: {stations[0]}', info_text(state, profile, {}, include_radio_station=True))
+                state['radio']['on'] = False
+                self.assertEqual(song_text(state), 'The radio is off.')
+                self.assertNotIn('Radio:', info_text(state, profile, {}, include_radio_station=True))
+
+    def test_track_metadata_requires_current_playback_and_station(self):
+        radio = self.radio('gta_v')
+        radio.track_address = 0x101100
+        radio.on = radio.playing = True
+        profile = SimpleNamespace(title='GTA V')
+        label = b'Example Artist~n~Example Song'
+        with patch('core.radio.k32.GetTickCount', return_value=1000):
+            radio.mem.write(radio.track_address, TRACK_RECORD.pack(2, 0, 900, label))
+            state = {'radio': radio.report()}
+            self.assertEqual(song_text(state), 'Example Artist — Example Song (Los Santos Rock Radio)')
+            self.assertIn('Now playing: Example Artist — Example Song', info_text(state, profile, {}))
+            radio.station = 1
+            self.assertNotIn('title', radio.report())
+            radio.station = 0
+            radio.playing = False
+            self.assertNotIn('title', radio.report())
+
+    def test_san_andreas_resolves_music_streams_on_the_selected_station(self):
+        radio = self.radio('san_andreas')
+        radio.stream_address = 0x101100
+        radio.on = radio.playing = True
+        radio.mem.write(radio.stream_address, struct.pack('<I', 231))
+        self.assertEqual(song_text({'radio': radio.report()}), 'Masta Ace — Me & The Biz (Playback FM)')
+
+        radio.station = 1
+        self.assertEqual(song_text({'radio': radio.report()}), 'K-Rose is playing. Track info is unavailable.')
+        radio.station = 0
+        radio.mem.write(radio.stream_address, struct.pack('<I', 0xFFFFFFFF))
+        self.assertNotIn('title', radio.report())
+
+    def test_gta_iv_parses_zit_song_labels(self):
+        radio = self.radio('gta_iv')
+        radio.track_address = 0x101100
+        radio.on = radio.playing = True
+        with patch('core.radio.k32.GetTickCount', return_value=1000):
+            radio.mem.write(radio.track_address, TRACK_RECORD.pack(2, 0, 900, b'Zit! Spotted EXAMPLE: Song: Remix'))
+            self.assertEqual(radio.track(), {'artist': 'EXAMPLE', 'title': 'Song: Remix'})
+            radio.mem.write(radio.track_address, TRACK_RECORD.pack(4, 0, 950, b'ZiT! Has not spotted your track.'))
+            self.assertEqual(radio.track(), {})
+
+    def test_classic_station_cues_only_match_the_verified_playback_range(self):
+        for game, filename in (('gta_iii', 'HEAD.wav'), ('vice_city', 'WILD.adf')):
+            with self.subTest(game=game), tempfile.TemporaryDirectory() as directory:
+                radio = self.radio(game)
+                profile = radio.mem.profile
+                profile.install_dir = profile.state_dir = Path(directory)
+                audio = profile.install_dir / 'audio' / filename
+                audio.parent.mkdir()
+                audio.write_bytes(b'test station audio')
+                cue_sheet = profile.state_dir / 'radio-cues.json'
+                cue_sheet.write_text(json.dumps({filename: {
+                    'sha256': sha256(audio),
+                    'songs': [{'start_ms': 100, 'end_ms': 200, 'artist': 'Artist', 'title': 'Song'}],
+                }}), encoding='utf-8')
+                radio.cues = load_cues(profile)
+                radio.position_address = 0x101100
+                radio.on = radio.playing = True
+                with patch('core.radio.k32.GetTickCount', return_value=1000):
+                    radio.mem.write(radio.position_address, POSITION_RECORD.pack(2, 0, 900, 100))
+                    self.assertEqual(radio.track(), {'artist': 'Artist', 'title': 'Song'})
+                    radio.mem.write(radio.position_address, POSITION_RECORD.pack(4, 0, 900, 200))
+                    self.assertEqual(radio.track(), {})
+                    radio.mem.write(radio.position_address, POSITION_RECORD.pack(6, 1, 900, 150))
+                    self.assertEqual(radio.track(), {})
+                audio.write_bytes(b'a different station edit')
+                self.assertEqual(load_cues(profile), {})
 
     def test_next_and_prev_preserve_random_deadline_and_timed_changes(self):
         for game in STATIONS:

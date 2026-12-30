@@ -77,6 +77,7 @@ __declspec(dllexport) PlayerOption GTWCrowds;
 __declspec(dllexport) PlayerOption GTWEnvironment[3]; /* weather, clock, traffic */
 __declspec(dllexport) ExplodeRequest GTWExplode;
 __declspec(dllexport) RadioState GTWRadio = {.protocol = 1, .game = GAME_ID};
+__declspec(dllexport) RadioTrack GTWRadioTrack;
 
 static void (*native_init)(uint64_t);
 static void (*native_push)(uint64_t);
@@ -563,6 +564,21 @@ static void explode_nearby(const WorldState *world, DWORD now) {
         CALL(0xBA71116ADF5B514C, targets.car[i], 1, 0); /* EXPLODE_VEHICLE */
 }
 
+static void update_radio_track(DWORD station, DWORD now, const char *station_name) {
+    const char *label = NULL;
+    if (station_name && !INT(0xA151A7394A214E65)) { /* IS_RADIO_RETUNING */
+        const char *current = (const char *)(uintptr_t)CALL(0xF6D733C32076AD03)[0];
+        if (current && !strcmp(current, station_name)) {
+            DWORD text_id = INT(0x50B196FC9ED6545B); /* GET_AUDIBLE_MUSIC_TRACK_TEXT_ID */
+            if (text_id && text_id != UINT32_MAX) {
+                /* Resolve the localized GXT hash, as for street labels. */
+                label = (const char *)(uintptr_t)CALL(0xD0EF8A959B8A4CB9, text_id)[0];
+            }
+        }
+    }
+    radio_publish_track(&GTWRadioTrack, station, now, label);
+}
+
 static void update_radio(const WorldState *world, DWORD now) {
     /* Keep this order aligned with the GTA V station labels in core/radio.py. */
     static const char *const stations[] = {
@@ -574,6 +590,7 @@ static void update_radio(const WorldState *world, DWORD now) {
     };
     static BOOL owned;
     static DWORD tuned;
+    static DWORD track_at;
     DWORD station = GTWRadio.station;
     DWORD unsafe = PAUSED | BLOCKED | VEHICLE | DEAD | SWITCHING | RESPAWNING | ONLINE;
     BOOL active = (world->flags & LOADED) && !(world->flags & unsafe) &&
@@ -582,13 +599,18 @@ static void update_radio(const WorldState *world, DWORD now) {
         CALL(0x1098355A16064BB3, active); /* SET_MOBILE_RADIO_ENABLED_DURING_GAMEPLAY */
         CALL(0xBF286C554784F3DF, active); /* SET_MOBILE_PHONE_RADIO_STATE */
     }
-    if (active && (!owned || station != tuned)) {
+    BOOL retuned = active && (!owned || station != tuned);
+    if (retuned) {
         CALL(0xC69EDA28699D5107, PTR(stations[station])); /* SET_RADIO_TO_STATION_NAME */
         tuned = station;
     }
     owned = active;
     GTWRadio.playing = active && INT(0xB35CE999E8EF317E); /* IS_MOBILE_PHONE_RADIO_ACTIVE */
     if (GTWRadio.playing) GTWRadio.frames++;
+    if (retuned || now - track_at >= 500) {
+        update_radio_track(station, now, GTWRadio.playing && !retuned ? stations[station] : NULL);
+        track_at = now;
+    }
 }
 
 static void script_main(void) {

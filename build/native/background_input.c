@@ -178,16 +178,26 @@ typedef struct {
 } RadioState;
 typedef char RadioSizeMustBe32[sizeof(RadioState) == 32 ? 1 : -1];
 __declspec(dllexport) RadioState GTWRadio = {1};
+__declspec(dllexport) volatile DWORD GTWRadioStream = 0xFFFFFFFF;
+__declspec(dllexport) struct {
+    volatile LONG sequence;
+    DWORD station, updated, milliseconds;
+} GTWRadioPosition;
 typedef void (__fastcall *Audio0)(void *, void *);
 typedef void (__fastcall *Audio1)(void *, void *, DWORD);
 typedef void (__fastcall *Audio2)(void *, void *, DWORD, DWORD);
 typedef void (__fastcall *AudioSA)(void *, void *, int, int, float, int);
 typedef unsigned char (__fastcall *AudioQuery)(void *, void *);
+typedef int (__fastcall *AudioTrackQuery)(void *, void *);
+typedef DWORD (__fastcall *AudioStreamPosition)(void *, void *, DWORD);
+typedef unsigned char (__fastcall *AudioStreamPlaying)(void *, void *, DWORD);
 typedef void (__fastcall *AudioFrequency)(void *, void *, int, int, float);
 static DWORD radio_owned, radio_station;
 static DWORD music, music_mode, music_upcoming, change_music, play_music, stop_music;
+static DWORD sample_manager, stream_playing, stream_position;
 static DWORD sa_radio_start = 0x4EB3C0, sa_radio_stop = 0x4E9820, sa_radio_query = 0x4E8350;
 static DWORD sa_radio_pause = 0x4EA590, sa_frequency = 0x4D8960, sa_hardware = 0xB5F8B8;
+static DWORD sa_playing_track = 0x4D8F90, sa_track_time = 0x4D8F60;
 
 /* SA 1.0 CAEStreamThread::Service assumes every initialised decoder has a
    positive duration, then divides by it at 0x4F1464. Reject invalid lengths
@@ -260,6 +270,7 @@ static void __fastcall radio_check_pause(void *object, void *unused) {
 }
 
 static void radio_stop(void) {
+    GTWRadioStream = 0xFFFFFFFF;
     if (!radio_owned) return;
     if (GTWInput.game == 1) {
         ((Audio2)sa_radio_stop)((void *)0x8CB6F8, 0, 0, 0);
@@ -273,6 +284,22 @@ static void radio_stop(void) {
     radio_owned = GTWRadio.playing = 0;
 }
 
+static void radio_position(DWORD station, BOOL switching) {
+    DWORD milliseconds = 0xFFFFFFFF;
+    BOOL tuned = GTWInput.game == 3
+        ? *(BYTE *)(music + 3) == station && *(BYTE *)0x650B7C
+        : *(DWORD *)(music + 0x3988) == station;
+    if (!switching && tuned && *(BYTE *)music_mode == 0 &&
+            ((AudioStreamPlaying)stream_playing)((void *)sample_manager, 0, 0)) {
+        milliseconds = ((AudioStreamPosition)stream_position)((void *)sample_manager, 0, 0);
+    }
+    InterlockedIncrement(&GTWRadioPosition.sequence);
+    GTWRadioPosition.station = station;
+    GTWRadioPosition.updated = GetTickCount();
+    GTWRadioPosition.milliseconds = milliseconds;
+    InterlockedIncrement(&GTWRadioPosition.sequence);
+}
+
 static void radio_update(void) {
     DWORD station, limit = GTWInput.game == 1 ? 11 : 9;
     if (!GTWRadio.ready || !playable()) return;
@@ -281,7 +308,13 @@ static void radio_update(void) {
     if (GTWInput.game == 1) {
         if (!radio_owned || station != radio_station
                 || !((AudioQuery)sa_radio_query)((void *)0x8CB6F8, 0)) {
+            GTWRadioStream = 0xFFFFFFFF;
             ((AudioSA)sa_radio_start)((void *)0x8CB6F8, 0, station + 1, 0, 0.0f, 0);
+        } else {
+            /* The playing ID follows the stream, including adverts and DJ breaks. */
+            GTWRadioStream = ((AudioTrackQuery)sa_track_time)((void *)sa_hardware, 0) >= 0
+                ? (DWORD)((AudioTrackQuery)sa_playing_track)((void *)sa_hardware, 0)
+                : 0xFFFFFFFF;
         }
     } else {
         /* Do not take over cutscenes or an uninitialised audio manager. */
@@ -291,12 +324,14 @@ static void radio_update(void) {
             radio_owned = GTWRadio.playing = 0;
             return;
         }
-        if (!radio_owned || station != radio_station
+        BOOL switching = !radio_owned || station != radio_station
                 || (*(BYTE *)music_mode == 1
-                    && (!music_upcoming || *(BYTE *)music_upcoming == 1))) {
+                    && (!music_upcoming || *(BYTE *)music_upcoming == 1));
+        if (switching) {
             ((Audio1)change_music)((void *)music, 0, 0);
             ((Audio2)play_music)((void *)music, 0, station, 1);
         }
+        radio_position(station, switching);
     }
     radio_owned = GTWRadio.playing = 1;
     radio_station = station;
@@ -495,10 +530,12 @@ static int install(void) {
     if (GTWInput.game == 3) {
         music = 0x8F3A18; music_mode = music + 2;
         change_music = 0x57D660; play_music = 0x57E630; stop_music = 0x57E720;
+        sample_manager = 0x7341E0; stream_playing = 0x5685E0; stream_position = 0x568480;
     } else if (GTWInput.game == 2) {
         /* VC 1.0 addresses also verified against the checksum-pinned executable. */
         music = 0x980038; music_mode = music + 0x398D; music_upcoming = music + 0x398C;
         change_music = 0x5FC540; play_music = 0x5FA5B0; stop_music = 0x5FA590;
+        sample_manager = 0x983B90; stream_playing = 0x5D5CC0; stream_position = 0x5D5E70;
     }
     GTWRadio.game = GTWInput.game;
     GTWRadio.ready = 1;

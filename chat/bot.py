@@ -49,7 +49,8 @@ HELP = {
     "camera": "!camera [first|third] • Toggle or choose the view.",
     "help": "!help [command] • List commands or show usage.",
     "more": "!more • Alias for !help.",
-    "info": "!info • Location, time, weather, mission and stream status.",
+    "info": "!info • Location, time, weather, mission, stream status and the current song when known.",
+    "song": "!song • Show the current song or radio station.",
     "vote": "!vote [1|2|3] • Choose the next mission. Latest vote counts.",
 }
 ALIASES = {
@@ -133,8 +134,40 @@ def mission_text(state):
     return f"Mission: Travel to {mission['name']} • {mission_distance(state, mission)}"
 
 
-def info_text(state, game, schedule):
-    parts = [f"Game: {game.title}", location_text(state)]
+def radio_song(radio):
+    if radio.get("on") and radio.get("playing"):
+        title, artist = radio.get("title"), radio.get("artist")
+        if title and artist:
+            return f"{artist} — {title}"
+    return ""
+
+
+def song_text(state):
+    radio = state.get("radio") or {}
+    if not radio.get("supported"):
+        return "Radio is unavailable."
+    if not radio.get("on"):
+        return "The radio is off."
+    station = radio.get("station")
+    song = radio_song(radio)
+    if song:
+        return f"{song} ({station})" if station else song
+    if station:
+        if radio.get("playing"):
+            return f"{station} is playing. Track info is unavailable."
+        return f"Radio: {station} selected. Playback is inactive."
+    return "Track info is unavailable."
+
+
+def info_text(state, game, schedule, *, include_radio_station=False):
+    parts = [f"Game: {game.title}"]
+    radio = state.get("radio") or {}
+    song = radio_song(radio)
+    if song:
+        parts.append(f"Now playing: {song}")
+    elif include_radio_station and radio.get("on") and radio.get("playing") and radio.get("station"):
+        parts.append(f"Radio: {radio['station']}")
+    parts.append(location_text(state))
     if state.get("missions", {}).get("active"):
         parts.append(mission_text(state))
     parts.append(schedule_countdown(schedule))
@@ -443,7 +476,9 @@ class ChatBot:
             self._note_command()
 
         if name == "info":
-            return self._info_reply()
+            return self._info_reply(state)
+        if name == "song":
+            return song_text(state) if chat_ready(state) else "Game loading; please wait."
         if name == "mission":
             return mission_text(state)
 

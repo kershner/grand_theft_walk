@@ -4,6 +4,7 @@
 #include <xinput.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "explode.h"
@@ -53,6 +54,8 @@ enum {
     GET_CURRENT_WEATHER = 0x27E421EA, GET_NAME_OF_ZONE = 0x25442DF7,
     FIND_STREET_NAME_AT_POSITION = 0x49763A4F,
     GET_STRING_FROM_TEXT_FILE = 0x332F0E9A, GET_STRING_FROM_HASH_KEY = 0x16E14EA4,
+    GET_AUDIBLE_MUSIC_TRACK_TEXT_ID = 0x18246AC8, DOES_TEXT_LABEL_EXIST = 0x2A611607,
+    IS_GAME_IN_CONTROL_OF_MUSIC = 0x4FF71989,
     IS_AUTO_SAVE_IN_PROGRESS = 0x601A5770, GET_IS_AUTOSAVE_OFF = 0x551C6295,
     DO_AUTO_SAVE = 0x09B85174, GET_INT_STAT = 0x48994D58, SET_INT_STAT = 0x1B64665B,
     GET_CHAR_COORDINATES = 0x2B5C06E6, GET_CAR_CHAR_IS_USING = 0x1B067237,
@@ -148,6 +151,7 @@ EXPORT volatile Modifier GTWCrowds;
 EXPORT volatile Modifier GTWEnvironment[3]; /* weather, clock, traffic */
 EXPORT ExplodeRequest GTWExplode;
 EXPORT RadioState GTWRadio = {.protocol = 1, .game = 5};
+EXPORT RadioTrack GTWRadioTrack;
 static uintptr_t game;
 static NativeLookup lookup;
 static ScriptTick scripts;
@@ -946,6 +950,22 @@ static void explode_nearby(const World *world)
 #define IS_MOBILE_PHONE_RADIO_ACTIVE 0x4AF14146
 #define RETUNE_RADIO_TO_STATION_NAME 0x58BA4401
 
+static const char *radio_track_label(void)
+{
+    if (!lookup(GET_AUDIBLE_MUSIC_TRACK_TEXT_ID) || !lookup(IS_GAME_IN_CONTROL_OF_MUSIC) ||
+        !lookup(DOES_TEXT_LABEL_EXIST) || !lookup(GET_STRING_FROM_TEXT_FILE) ||
+        !N0(IS_GAME_IN_CONTROL_OF_MUSIC))
+        return NULL;
+    int id = (int)N0(GET_AUDIBLE_MUSIC_TRACK_TEXT_ID);
+    if (id <= 1) return NULL;
+
+    /* ZiT uses this local label for the artist and title in its text reply. */
+    char key[20];
+    snprintf(key, sizeof(key), "TM_82_%d", id);
+    if (!N1(DOES_TEXT_LABEL_EXIST, key)) return NULL;
+    return (const char *)(uintptr_t)N1(GET_STRING_FROM_TEXT_FILE, key);
+}
+
 static void update_radio(const World *world)
 {
     /* Keep this order aligned with the GTA IV station labels in core/radio.py. */
@@ -957,6 +977,7 @@ static void update_radio(const World *world)
     };
     static BOOL owned;
     static uint32_t tuned;
+    static uint32_t track_at;
     uint32_t station = GTWRadio.station;
     uint32_t unsafe = WORLD_BLOCKED | WORLD_VEHICLE | WORLD_RESPAWNING;
     BOOL active = (world->flags & WORLD_LOADED) && !(world->flags & unsafe) &&
@@ -966,13 +987,19 @@ static void update_radio(const World *world)
         N1(SET_MOBILE_RADIO_ENABLED_DURING_GAMEPLAY, active);
         N1(SET_MOBILE_PHONE_RADIO_STATE, active);
     }
-    if (active && (!owned || station != tuned)) {
+    BOOL retuned = active && (!owned || station != tuned);
+    if (retuned) {
         N1(RETUNE_RADIO_TO_STATION_NAME, stations[station]);
         tuned = station;
     }
     owned = active;
     GTWRadio.playing = active && N0(IS_MOBILE_PHONE_RADIO_ACTIVE);
     if (GTWRadio.playing) GTWRadio.frames++;
+    if (retuned || world->heartbeat - track_at >= 500) {
+        const char *label = GTWRadio.playing && !retuned ? radio_track_label() : NULL;
+        radio_publish_track(&GTWRadioTrack, station, world->heartbeat, label);
+        track_at = world->heartbeat;
+    }
 }
 
 static void __cdecl sample_tick(void)

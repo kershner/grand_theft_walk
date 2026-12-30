@@ -9,12 +9,16 @@ import time
 
 from core.controls import can_control
 from core.files import read_state
+from core.radio_cues import STATION_FILES, load_cues, song_at
 from core.runtime import request_expired
+from core.san_andreas_radio_tracks import SONGS as SAN_ANDREAS_SONGS
 from core.winmemory import k32, module_export
 
 
 logger = logging.getLogger(__name__)
 RANDOM_INTERVAL_SECONDS = 5 * 60  # Change this to set the random station interval.
+TRACK_RECORD = struct.Struct('<3I256s')
+POSITION_RECORD = struct.Struct('<4I')
 # Built-in broadcast stations only: exclude emergency, user tracks, and silence.
 STATIONS = {
     'gta_iii': ('Head Radio', 'Double Clef FM', 'Jah Radio', 'Rise FM', 'Lips 106',
@@ -49,6 +53,10 @@ class Radio:
         self.mem, self.session = memory, session
         self.stations = STATIONS[memory.profile.id]
         self.address = None
+        self.track_address = None
+        self.stream_address = None
+        self.position_address = None
+        self.cues = {}
         self.guard_address = None
         self.invalid_streams_skipped = 0
         self.station = 0
@@ -72,7 +80,22 @@ class Radio:
             # A newly attached controller starts silent, even if its predecessor
             # left a live lease. Never inherit a previous session's command.
             self.mem.write(address + 12, bytes(4))
+            if memory.profile.id in STATION_FILES:
+                try:
+                    self.position_address = module_export(memory, module, 'GTWRadioPosition', POSITION_RECORD.size)
+                    self.cues = load_cues(memory.profile)
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error) as error:
+                    logger.debug('Radio cue sheets unavailable: %s', error)
+            if memory.profile.id in {'gta_iv', 'gta_v'}:
+                try:
+                    self.track_address = module_export(memory, module, 'GTWRadioTrack', TRACK_RECORD.size)
+                except (OSError, RuntimeError, ValueError):
+                    pass  # The playback bridge works with or without track metadata.
             if memory.profile.id == 'san_andreas':
+                try:
+                    self.stream_address = module_export(memory, module, 'GTWRadioStream', 4)
+                except (OSError, RuntimeError, ValueError):
+                    pass
                 try:
                     guard = module_export(memory, module, 'GTWAudioGuard', 12)
                     if memory.unpack(guard, '2I') == (1, 1):
@@ -149,7 +172,55 @@ class Radio:
         # every frame and stops playback if this controller disappears.
         self.mem.write(self.address + 16, struct.pack('<2I', k32.GetTickCount() & 0xFFFFFFFF, self.station))
         self.mem.write(self.address + 12, struct.pack('<I', int(active)))
-        self.playing = bool(self.mem.u32(self.address + 24))
+        self.playing = active and bool(self.mem.u32(self.address + 24))
+
+    def track(self):
+        if not (self.on and self.playing):
+            return {}
+        if self.position_address is not None and self.station in self.cues:
+            try:
+                sequence, station, updated, milliseconds = POSITION_RECORD.unpack(
+                    self.mem.read(self.position_address, POSITION_RECORD.size)
+                )
+                age = (k32.GetTickCount() - updated) & 0xFFFFFFFF
+                if (sequence and not sequence & 1 and station == self.station and age < 1500
+                        and milliseconds != 0xFFFFFFFF and self.mem.u32(self.position_address) == sequence):
+                    return song_at(self.cues, station, milliseconds)
+            except (OSError, RuntimeError, ValueError):
+                pass
+            return {}
+        if self.stream_address is not None:
+            try:
+                song = SAN_ANDREAS_SONGS.get((self.station, self.mem.u32(self.stream_address)))
+            except (OSError, RuntimeError, ValueError):
+                return {}
+            return {'artist': song[0], 'title': song[1]} if song else {}
+        if self.track_address is None:
+            return {}
+        try:
+            sequence, station, updated, label = TRACK_RECORD.unpack(
+                self.mem.read(self.track_address, TRACK_RECORD.size)
+            )
+            age = (k32.GetTickCount() - updated) & 0xFFFFFFFF
+            if (sequence & 1 or station != self.station or age >= 1500
+                    or self.mem.u32(self.track_address) != sequence):
+                return {}
+            text = label.partition(b'\0')[0].decode('utf-8')
+        except (OSError, RuntimeError, ValueError):
+            return {}
+        if self.mem.profile.id == 'gta_iv':
+            prefix = 'ZiT! Spotted '
+            if not text.lower().startswith(prefix.lower()):
+                return {}
+            artist, separator, title = text[len(prefix):].partition(': ')
+            fields = [artist, title] if separator else []
+        else:
+            fields = text.replace('~n~', '\n').replace('~s~', '').splitlines()
+        if len(fields) == 2:
+            artist, title = (field.strip() for field in fields)
+            if artist and title and '~' not in artist + title:
+                return {'artist': artist, 'title': title}
+        return {}
 
     def report(self):
         return {'supported': self.enabled, 'on': self.on, 'playing': self.playing, 'random': self.random_mode,
@@ -157,7 +228,7 @@ class Radio:
                 'next_change_at': (time.time() + max(0., self.next_random_at - time.monotonic())
                                    if self.next_random_at is not None else None),
                 'audio_guard': self.guard_address is not None,
-                'invalid_streams_skipped': self.invalid_streams_skipped}
+                'invalid_streams_skipped': self.invalid_streams_skipped, **self.track()}
 
     def close(self):
         if self.enabled and self.mem.alive():
