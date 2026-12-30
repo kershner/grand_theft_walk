@@ -91,7 +91,12 @@ class RadioTests(StateTestCase):
         for game, stations in STATIONS.items():
             with self.subTest(game=game):
                 state = {'radio': dict(supported=True, on=True, playing=True, station=stations[0])}
-                self.assertEqual(song_text(state), f'{stations[0]} is playing. Track info is unavailable.')
+                self.assertEqual(song_text(state), stations[0])
+                state['radio'].update(title='Example Song')
+                self.assertEqual(song_text(state), stations[0])
+                state['radio']['playing'] = False
+                self.assertEqual(song_text(state), stations[0])
+                state['radio']['playing'] = True
                 profile = SimpleNamespace(title=game)
                 self.assertNotIn('Radio:', info_text(state, profile, {}))
                 self.assertIn(f'Radio: {stations[0]}', info_text(state, profile, {}, include_radio_station=True))
@@ -124,7 +129,7 @@ class RadioTests(StateTestCase):
         self.assertEqual(song_text({'radio': radio.report()}), 'Masta Ace — Me & The Biz (Playback FM)')
 
         radio.station = 1
-        self.assertEqual(song_text({'radio': radio.report()}), 'K-Rose is playing. Track info is unavailable.')
+        self.assertEqual(song_text({'radio': radio.report()}), 'K-Rose')
         radio.station = 0
         radio.mem.write(radio.stream_address, struct.pack('<I', 0xFFFFFFFF))
         self.assertNotIn('title', radio.report())

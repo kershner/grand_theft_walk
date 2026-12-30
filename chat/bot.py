@@ -152,11 +152,7 @@ def song_text(state):
     song = radio_song(radio)
     if song:
         return f"{song} ({station})" if station else song
-    if station:
-        if radio.get("playing"):
-            return f"{station} is playing. Track info is unavailable."
-        return f"Radio: {station} selected. Playback is inactive."
-    return "Track info is unavailable."
+    return station or ""
 
 
 def info_text(state, game, schedule, *, include_radio_station=False):
