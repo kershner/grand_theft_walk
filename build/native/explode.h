@@ -1,6 +1,6 @@
 /* Shared one-shot vehicle explosion selection. */
-#define EXPLODE_CAP 3
-#define EXPLODE_RADIUS 25.0f
+#define EXPLODE_CAP 5
+#define EXPLODE_RADIUS 100.0f
 
 typedef struct {
     volatile LONG pending;
@@ -42,4 +42,13 @@ static BOOL explode_requested(ExplodeRequest *request, DWORD now)
 
 /* Search points for engines that expose nearest-vehicle queries. All results
    are still checked against the radius around the player. */
-#define EXPLODE_PROBES {{0,0}, {15,0}, {-15,0}, {0,15}, {0,-15}, {11,11}, {-11,11}, {11,-11}, {-11,-11}}
+#define EXPLODE_AXIS_PROBE (EXPLODE_RADIUS * .60f)
+#define EXPLODE_DIAGONAL_PROBE (EXPLODE_RADIUS * .44f)
+#define EXPLODE_PROBES { \
+    {0, 0}, {EXPLODE_AXIS_PROBE, 0}, {-EXPLODE_AXIS_PROBE, 0}, \
+    {0, EXPLODE_AXIS_PROBE}, {0, -EXPLODE_AXIS_PROBE}, \
+    {EXPLODE_DIAGONAL_PROBE, EXPLODE_DIAGONAL_PROBE}, \
+    {-EXPLODE_DIAGONAL_PROBE, EXPLODE_DIAGONAL_PROBE}, \
+    {EXPLODE_DIAGONAL_PROBE, -EXPLODE_DIAGONAL_PROBE}, \
+    {-EXPLODE_DIAGONAL_PROBE, -EXPLODE_DIAGONAL_PROBE} \
+}

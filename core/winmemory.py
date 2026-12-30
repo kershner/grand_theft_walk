@@ -110,6 +110,17 @@ def process_mutex(name, message, *, existing_ok=False):
         k32.CloseHandle(handle)
 
 
+def process_has_exited(pid):
+    handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return c.get_last_error() == 87  # The process may have vanished since enumeration.
+    try:
+        code = w.DWORD()
+        return bool(k32.GetExitCodeProcess(handle, c.byref(code)) and code.value != 259)
+    finally:
+        k32.CloseHandle(handle)
+
+
 def game_pids(game="san_andreas"):
     profile = get_game(game)
     snapshot = k32.CreateToolhelp32Snapshot(2, 0)
@@ -120,7 +131,7 @@ def game_pids(game="san_andreas"):
     try:
         ok = k32.Process32FirstW(snapshot, c.byref(entry))
         while ok:
-            if entry.szExeFile.lower() == profile.executable:
+            if entry.szExeFile.lower() == profile.executable and not process_has_exited(entry.th32ProcessID):
                 yield entry.th32ProcessID
             ok = k32.Process32NextW(snapshot, c.byref(entry))
     finally:

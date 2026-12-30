@@ -42,7 +42,7 @@ HELP = {
     "respawn": "!respawn • 60-second respawn vote. !yes / !no; ties fail.",
     "radio": f"!radio [on|off|next|prev|random] • Random toggles {RANDOM_INTERVAL_SECONDS / 60:g}-min station changes. Next/prev keep the timer; on/off disable random.",
     "cheat": "!cheat • List environmental cheats. Use !cheat help <category> for options.",
-    "explode": "!explode • Blow up as many as 3 cars within 25 meters while on foot.",
+    "explode": "!explode • Blow up as many as 5 cars within 100 meters while on foot.",
     "yes": "!yes • Vote yes.",
     "no": "!no • Vote no.",
     "mission": "!mission • Show the mission and distance.",
