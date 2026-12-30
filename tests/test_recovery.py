@@ -708,10 +708,10 @@ class RecoveryTests(StateTestCase):
                 pilot.walking_speed.motion = Mock(return_value='blocked')
                 origin = self.state['position']['y']
                 facing = self.state['heading']
-                for attempt in range(13):
-                    now = attempt * 5.
+                for attempt in range(12):
+                    now = (attempt // 2) * 21. + (attempt % 2) * 3.
                     self.state['position']['y'] = origin + (attempt * 3 if advancing else attempt % 3)
-                    if not advancing and attempt == 12:
+                    if not advancing and attempt == 11:
                         self.tick(movement, now)
                         self.assertEqual(pilot.route_change_reason, 'repeated stalls in the same area')
                         self.assertAlmostEqual(abs(angle_delta(pilot.course, facing)), math.pi / 2)
@@ -722,6 +722,13 @@ class RecoveryTests(StateTestCase):
                         self.assertEqual(pilot.route_changes, 0)
                         movement.jump_action = JumpAction('failed', recovery=True)
                         movement.finish_jump(self.state, now + 1)
+                        if not advancing and attempt % 2:
+                            # The second jump can briefly break position continuity.
+                            self.state['position']['y'] += 25.
+                            self.assertTrue(pilot.observe_state(self.state))
+                            self.state['position']['y'] -= 25.
+                            self.assertTrue(pilot.observe_state(self.state))
+                            pilot.walking_speed.motion = Mock(return_value='blocked')
                 self.state['position']['y'] = origin
 
     def test_circling_does_not_complete_an_episode_and_useful_motion_does(self):
@@ -876,6 +883,27 @@ class RecoveryTests(StateTestCase):
         self.tick(movement, 11.1)
         self.assertIsNone(movement.jump_action)
         self.assertIs(pilot.episode, episode)
+
+    def test_stationary_gta_v_ped_turns_without_requesting_another_jump(self):
+        self.terrain.progress_only = True
+        for airborne in (False, True):
+            with self.subTest(airborne=airborne):
+                movement = self.movement()
+                movement.turn_alignment = GTA_V_TURN_ALIGNMENT
+                movement.jump_supported = True
+                self.state.update(in_air=airborne, standing=False, vertical_speed=0.)
+                for frame in range(41):
+                    self.tick(movement, frame / 10)
+                self.assertEqual(movement.pilot.stalls, 1)
+                self.assertIsNone(movement.recovery_jump_request)
+                self.assertTrue(movement.aligning)
+                for frame in range(41, 51):
+                    self.tick(movement, frame / 10)
+                movement.keys.turn.assert_called()
+                self.state.update(in_air=False, standing=True)
+                self.state['camera_heading'] = movement.pilot.course
+                self.tick(movement, 5.1)
+                self.assertIn('forward', movement.keys.held)
 
     def test_descending_recovery_jump_keeps_waiting_for_landing(self):
         movement = self.movement()

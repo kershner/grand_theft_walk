@@ -266,20 +266,20 @@ class Walking:
         airborne_by_speed = ('landing' not in state and action.phase in ('takeoff', 'airborne', 'settling')
                              and abs(state.get('vertical_speed', 0)) > .03)
         if airborne or airborne_by_speed:
-            if action.recovery:
-                if (action.phase not in ('airborne', 'stalled') or action.airborne_origin is None
-                        or state.get('climbing') or state.get('in_water')
-                        or (action.phase == 'stalled' and self.aligning)
-                        or math.dist(position, action.airborne_origin) >= JUMP_STALL_DISTANCE):
-                    action.started, action.airborne_origin = now, position
-                elif age >= JUMP_STALL_SECONDS:
-                    action.phase, action.started, action.airborne_origin = 'stalled', now, position
-                    self.recovery_jump_request = None
-                    self.keys.release()
-                    self.smooth_turn.reset()
-                    self.aligning = self.pilot.progress_only
-                    # Advance the existing recovery cycle while takeoff is unavailable.
-                    return self.pilot.recover(position, facing, now, 'blocked', can_jump=False)
+            if (action.phase not in ('airborne', 'stalled') or action.airborne_origin is None
+                    or state.get('climbing') or state.get('in_water')
+                    or (action.phase == 'stalled' and self.aligning)
+                    or math.dist(position, action.airborne_origin) >= JUMP_STALL_DISTANCE):
+                action.started, action.airborne_origin = now, position
+            elif age >= JUMP_STALL_SECONDS:
+                action.phase, action.started, action.airborne_origin = 'stalled', now, position
+                self.recovery_jump_request = None
+                self.keys.release()
+                self.smooth_turn.reset()
+                self.aligning = self.pilot.progress_only
+                if self.pilot.course is None:
+                    self.pilot.course = self.pilot.forward_heading = facing
+                return self.pilot.recover(position, facing, now, 'blocked', can_jump=False)
             if action.phase == 'stalled':
                 # Let the pilot steer while the airborne flag catches up.
                 return None
@@ -357,7 +357,8 @@ class Walking:
     def detect_wedge(self, state, now):
         position = tuple(state['position'][axis] for axis in ('x', 'y', 'z'))
         safe = (not state.get('standing', True) and not state.get('in_air')
-                and not state.get('in_water') and state.get('ped_state', 0) in (0, 1)
+                and not state.get('in_water') and not state.get('climbing')
+                and state.get('ped_state', 0) in (0, 1)
                 and abs(state.get('vertical_speed', 0)) < .03)
         previous = self.wedge_observation
         if not safe:
@@ -372,7 +373,11 @@ class Walking:
         facing = state.get('camera_heading')
         facing = state['heading'] if facing is None else facing
         self.finish_jump(state, now)
-        self.pilot.remember_wedge(position, facing, now)
+        if self.pilot.progress_only:
+            self.pilot.recover(position, facing, now, 'blocked', can_jump=False)
+            self.aligning = True
+        else:
+            self.pilot.remember_wedge(position, facing, now)
         self.recoveries = self.pilot.stalls
         self.wedge_observation = None
         # A half-turn takes several seconds with acceleration-limited steering.
@@ -555,7 +560,7 @@ class Walking:
             return 'stopped'
         self.resume(now)
         progress_only = self.pilot.progress_only
-        wedged = not progress_only and self.detect_wedge(state, now)
+        wedged = self.detect_wedge(state, now)
         in_water = state.get('in_water')
         if (in_water and getattr(self.terrain, 'can_swim', False) and not state.get('in_air')
                 and self.jump_action is not None):

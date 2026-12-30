@@ -20,6 +20,9 @@ logger = logging.getLogger(__name__)
 MAX_VIDEO_BYTES = 50 * 1024 * 1024
 CLIP_SECONDS = 30
 BLUESKY = "https://bsky.social/xrpc/"
+TWITCH_LINK = "twitch.tv/grandtheftwalk"
+TWITCH_URL = f"https://{TWITCH_LINK}"
+LIVE_PREFIX = "\n🔴 "
 BLUESKY_DEFAULT_TAGS = ["GTA", "Twitch"]
 BLUESKY_GAME_TAGS = {
     "san_andreas": "GTASanAndreas",
@@ -96,7 +99,8 @@ def bluesky_post(settings, video, text, alt_text, game_id):
 
     tags = [*BLUESKY_DEFAULT_TAGS, BLUESKY_GAME_TAGS[game_id]]
     suffix = "\n" + " ".join(f"#{tag}" for tag in tags)
-    text = limit_text(text, 300 - len(suffix))
+    link_line = LIVE_PREFIX + TWITCH_LINK
+    text = limit_text(text, 300 - len(suffix) - len(link_line))
     byte_start = len(text.encode("utf-8")) + 1
     facets = []
     for tag in tags:
@@ -106,7 +110,13 @@ def bluesky_post(settings, video, text, alt_text, game_id):
             "features": [{"$type": "app.bsky.richtext.facet#tag", "tag": tag}],
         })
         byte_start = byte_end + 1
-    text += suffix
+    text += suffix + LIVE_PREFIX
+    link_start = len(text.encode("utf-8"))
+    facets.append({
+        "index": {"byteStart": link_start, "byteEnd": link_start + len(TWITCH_LINK)},
+        "features": [{"$type": "app.bsky.richtext.facet#link", "uri": TWITCH_URL}],
+    })
+    text += TWITCH_LINK
 
     session = post("com.atproto.server.createSession", json={
         "identifier": settings["bluesky_handle"], "password": settings["bluesky_app_password"],
@@ -174,7 +184,9 @@ def publish_clip(metadata, game, schedule, day=None):
     media_url = bluesky_post(settings, video, caption, alt_text, control.game.id)
     del video
     if threads.is_configured():
-        post_id = threads.post_video(media_url, limit_text(caption, 500), alt_text)
+        link_line = LIVE_PREFIX + TWITCH_URL
+        threads_caption = limit_text(caption, 500 - len(link_line)) + link_line
+        post_id = threads.post_video(media_url, threads_caption, alt_text)
         logger.info("Published to Threads (post %s).", post_id)
     else:
         logger.info("Threads authorization is missing. Published to Bluesky only.")

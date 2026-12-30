@@ -358,13 +358,14 @@ class WalkingPilot:
         if not preserve_motion:
             self.walking_speed.pause()
 
-    def clear_route_history(self, reason='discontinuous movement', *, reset_loop=True):
+    def clear_route_history(self, reason='discontinuous movement', *, reset_loop=True,
+                            preserve_stalls=False):
         # Break the walking connection, retaining earlier lives for comparison.
         self.route_boundary = True
         self.repeat_match = None
         self.repeated_distance = 0.
         if reset_loop:
-            self.reset_loop_confirmation()
+            self.reset_loop_confirmation(preserve_stalls=preserve_stalls)
         if self.history and self.history_session:
             self.history.new_segment(reason)
 
@@ -502,11 +503,12 @@ class WalkingPilot:
         self.history.sample(row, heading=getattr(self, 'observed_facing', None), course=self.course,
                             forward_heading=self.forward_heading, flags=getattr(self, 'motion_flags', 0))
 
-    def reset_loop_confirmation(self):
+    def reset_loop_confirmation(self, *, preserve_stalls=False):
         self.loop_routes.clear()
         self.loop_failures.clear()
-        self.stall_loop_failures.clear()
-        self.last_stall_loop_escape = float('-inf')
+        if not preserve_stalls:
+            self.stall_loop_failures.clear()
+            self.last_stall_loop_escape = float('-inf')
         self.loop_respawn = False
 
     def confirm_loop(self, kind, position, facing, now):
@@ -553,7 +555,8 @@ class WalkingPilot:
         step = math.dist(position, previous[1]) if previous else 0.
         if elapsed < 0 or elapsed > 2 or step > 20:
             self.journey.clear()  # Pauses/teleports are not walked connections.
-            self.clear_route_history(reset_loop=elapsed < 0 or step > 20)
+            self.clear_route_history(reset_loop=elapsed < 0 or step > 20,
+                                     preserve_stalls=elapsed >= 0)
             previous = None
         else:
             self.journey_time += elapsed
@@ -562,8 +565,6 @@ class WalkingPilot:
             if math.dist(position[:2], origin[:2]) > 60:
                 self.loop_failures.clear()
                 self.loop_respawn = False
-        if self.stall_loop_failures and math.dist(position, self.stall_loop_failures[0][1]) > 20:
-            self.stall_loop_failures.clear()
         if previous and self.journey_time - previous[0] < .5:
             return False
         self.journey_distance += step if previous else 0.
@@ -936,9 +937,9 @@ class WalkingPilot:
         self.request_jump = False
         return True
 
-    def relocate(self, position, facing, reason='discontinuous movement'):
+    def relocate(self, position, facing, reason='discontinuous movement', *, preserve_stalls=False):
         """Invalidate local intent and queries while retaining visited routes."""
-        self.clear_route_history(reason)
+        self.clear_route_history(reason, preserve_stalls=preserve_stalls)
         self.journey.clear()
         self.journey_observed_at = None
         self.course = self.forward_heading = facing
@@ -1021,11 +1022,13 @@ class WalkingPilot:
         facing = state.get('camera_heading')
         facing = state['heading'] if facing is None else facing
         identity = (state.get('pid'), state.get('identity'))
+        identity_changed = self.last_identity is not None and identity != self.last_identity
         changed = ((self.last_position is not None and (math.dist(position[:2], self.last_position[:2]) > 20
                    or abs(position[2] - self.last_position[2]) > 8))
-                   or (self.last_identity is not None and identity != self.last_identity))
+                   or identity_changed)
         if changed:
-            self.relocate(position, facing)
+            # A recovery excursion can break the trail and still return to the same stall.
+            self.relocate(position, facing, preserve_stalls=not identity_changed)
         self.last_position, self.last_identity = position, identity
         return changed
 
