@@ -1,6 +1,6 @@
 # Grand Theft Walk
 
-![Grand Theft Walk gameplay](misc/gameplay.webp)
+![Grand Theft Walk gameplay](misc/grand_theft_walk_gameplay.webp)
 
 A live walk through GTA III, Vice City, San Andreas, GTA IV, and GTA V. Twitch chat can steer, switch cameras, or tune the radio.
 
