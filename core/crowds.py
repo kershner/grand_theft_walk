@@ -28,6 +28,8 @@ class Crowds:
         self.changes = RuntimeChanges(memory)
         self.mode = "normal"
         self.last_request = None
+        self.recover_panic = config.get("recover_crowd_panic")
+        self.panic_off_pending = False
 
     def find_export(self, bridge, symbol, size=8):
         if bridge:
@@ -42,12 +44,16 @@ class Crowds:
     def tick(self, request, playable):
         if not self.options:
             return
+        if self.panic_off_pending and playable and not self.memory.u32(self.theme):
+            self.recover_panic(self.memory)
+            self.panic_off_pending = False
         if (playable and request and request.get("session") == self.session
                 and request.get("id") != self.last_request and not request_expired(request)
                 and request.get("mode") in self.options):
             mode = request["mode"]
             if mode in ACTIONS:
                 self.memory.write(self.theme, struct.pack("<II", ACTIONS[mode], k32.GetTickCount() & 0xffffffff))
+                self.panic_off_pending = mode == "panic-off" and self.recover_panic is not None
             elif mode != self.mode:
                 if self.address:
                     errors = self.changes.restore()

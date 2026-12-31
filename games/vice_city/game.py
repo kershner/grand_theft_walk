@@ -37,6 +37,57 @@ PLAYER_INFO = 0x94AD28
 PED_POOL = 0x97F2AC
 PED_SIZE = 0x6D8
 PED_DENSITY = 0x694DC0  # CPopulation::PedDensityMultiplier.
+
+# Vice City 1.0 ped.dat type indices. FIREMAN has no row in the stock file.
+PANIC_PED_TYPES = (
+    "CIVMALE", "CIVFEMALE", "COP", "GANG1", "GANG2", "GANG3", "GANG4",
+    "GANG5", "GANG6", "GANG7", "GANG8", "GANG9", "EMERGENCY", "FIREMAN",
+    "CRIMINAL", None, "PROSTITUTE",
+)
+PANIC_THREAT = 0xFFFFF
+
+
+def recover_crowd_panic(memory):
+    """Restore a riot inherited from before the bridge captured its baseline."""
+    addresses = [memory.u32(0xA0DA64 + kind * 4) + 0x18 for kind in range(4, 21)]
+    current = [memory.u32(address) for address in addresses]
+    # The native cheat overwrites all 17 masks. Game logic can remove the
+    # PLAYER1 bit from individual masks while the riot is active.
+    if any((mask | 1) != PANIC_THREAT for mask in current):
+        return False
+
+    types = ("PLAYER1", "PLAYER2", "PLAYER3", "PLAYER4", *PANIC_PED_TYPES)
+    bits = {kind: 1 << index for index, kind in enumerate(types) if kind}
+    bits.update(FIREMAN=0x1000000, PROSTITUTE=0x20000, SPECIAL=0x80000,
+                GUN=0x100000, COP_CAR=0x200000, FAST_CAR=0x400000,
+                EXPLOSION=0x800000, DEADPEDS=0x2000000)
+    threats = {}
+    kind = None
+    try:
+        lines = (memory.exe.parent / "data" / "ped.dat").read_text(encoding="latin-1").splitlines()
+    except OSError:
+        logging.getLogger(__name__).warning("Could not read Vice City pedestrian data", exc_info=True)
+        return False
+    for line in lines:
+        tokens = line.partition("#")[0].replace(",", " ").split()
+        if not tokens:
+            continue
+        name, *args = tokens
+        if name in bits and len(args) == 5:
+            kind = name
+            threats[kind] = 0
+        elif name == "Threat" and kind is not None:
+            for target in args:
+                if target not in bits:
+                    return False
+                threats[kind] |= bits[target]
+    if any(kind not in threats for kind in PANIC_PED_TYPES if kind not in (None, "FIREMAN")):
+        return False
+    for kind, address in zip(PANIC_PED_TYPES, addresses):
+        memory.write(address, struct.pack("<I", threats.get(kind, 0)))
+    memory.write(0x9B5F8C, bytes(4))  # Riot spawn bias persisted in Vice City saves.
+    memory.write(0xA10B2E, b"\0")
+    return True
 ENVIRONMENT_ADDRESSES = {
     "weather": (0xA10AAA, 0xA10A2E, (0, 1, 2, 3)),
     "time": (0xA10B6B, 0xA10B92),
