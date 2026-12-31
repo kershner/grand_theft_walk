@@ -6,9 +6,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.fixtures import StateTestCase
-from core.controller import Walking
-from core.navigation import RecoveryEpisode, WalkingSpeed, angle_delta
-from core.terrain import TerrainNavigator, WalkingPilot
+from grand_theft_walk.core.controller import Walking
+from grand_theft_walk.core.navigation import RecoveryEpisode, WalkingSpeed, angle_delta
+from grand_theft_walk.core.terrain import TerrainNavigator, WalkingPilot
 
 
 class SlidingTests(unittest.TestCase):
@@ -290,7 +290,7 @@ class ExplorationTests(StateTestCase):
         pilot.confirm_loop('water', (0., 0., 0.), 0., 0.)
         pilot.tick(dict(self.state, standing=False, in_air=True), 1.)
         self.assertEqual(len(pilot.loop_failures), 1)
-        with patch('core.controller.Keys'):
+        with patch('grand_theft_walk.core.controller.Keys'):
             movement = Walking()
         movement.pilot = pilot
         movement.pause(2., reset_loop=False)
@@ -359,7 +359,7 @@ class ExplorationTests(StateTestCase):
             elif action == 'teleport':
                 pilot.relocate((100., 0., 0.), 0.)
             else:
-                with patch('core.controller.Keys'):
+                with patch('grand_theft_walk.core.controller.Keys'):
                     movement = Walking()
                 movement.pilot = pilot
                 self.assertTrue(movement.steer('left', self.state))
@@ -390,7 +390,7 @@ class ExplorationTests(StateTestCase):
         self.assertTrue(pilot.replan_if_looping((0., 0., 0.), 0., 61))
         self.assertTrue(20 <= abs(math.degrees(pilot.course)) <= 40)
 
-    @patch('core.terrain.random.uniform', return_value=math.radians(39))
+    @patch('grand_theft_walk.core.terrain.random.uniform', return_value=math.radians(39))
     def test_route_novelty_does_not_force_a_large_turn(self, draw):
         pilot = WalkingPilot(self.terrain)
         pilot.course = pilot.forward_heading = 0.
@@ -453,8 +453,8 @@ class ExplorationTests(StateTestCase):
     def test_recovery_draws_a_new_angle_and_switches_sides_if_still_blocked(self):
         pilot = WalkingPilot(self.terrain)
         pilot.course = pilot.forward_heading = 0.
-        with (patch('core.terrain.random.choice', return_value=-1) as choose,
-              patch('core.terrain.random.uniform', side_effect=map(math.radians, (21, 38))) as draw):
+        with (patch('grand_theft_walk.core.terrain.random.choice', return_value=-1) as choose,
+              patch('grand_theft_walk.core.terrain.random.uniform', side_effect=map(math.radians, (21, 38))) as draw):
             for now, expected in enumerate((0, 0, -21, -21, -21, 38)):
                 pilot.journey_time = now
                 pilot.recover((0., 0., 0.), 0., now, 'blocked', can_jump=True)
@@ -466,8 +466,8 @@ class ExplorationTests(StateTestCase):
         for side in (-1, 1):
             pilot = WalkingPilot(self.terrain)
             pilot.course = pilot.forward_heading = 0.
-            with (patch('core.terrain.random.choice', return_value=-side) as choose,
-                  patch('core.terrain.random.uniform', return_value=math.radians(25)) as draw):
+            with (patch('grand_theft_walk.core.terrain.random.choice', return_value=-side) as choose,
+                  patch('grand_theft_walk.core.terrain.random.uniform', return_value=math.radians(25)) as draw):
                 pilot.recover((0., 0., 0.), 0., 0., 'blocked', can_jump=False)
                 pilot.walking_speed.travel_heading = side * .4
                 pilot.recover((0., 0., 0.), 0., 4., 'sliding', can_jump=False)
@@ -530,7 +530,7 @@ class ExplorationTests(StateTestCase):
         pilot.course = pilot.forward_heading = 0.
         # The approach lies behind; the nearby dry exit has already been walked.
         pilot.journey.extend((t, (0., float(t) - 12, 0.), float(t)) for t in range(13))
-        with patch('core.terrain.random.uniform', return_value=math.radians(35)):
+        with patch('grand_theft_walk.core.terrain.random.uniform', return_value=math.radians(35)):
             for now in (0., 10., 20.):
                 pilot.avoid_water((0., 0., 0.), 0., now)
         pilot.corridor_clear = lambda probe, now, length: abs(angle_delta(probe.heading, 0.)) >= math.pi / 6 - 1e-6
@@ -561,13 +561,13 @@ class ExplorationTests(StateTestCase):
 
     def test_manual_movement_works_while_stopped(self):
         for direction in ('left', 'right', 'forward', 'back'):
-            with patch('core.controller.Keys'):
+            with patch('grand_theft_walk.core.controller.Keys'):
                 movement = Walking()
             movement.terrain = self.terrain
-            with patch('core.controller.time.monotonic', return_value=0):
+            with patch('grand_theft_walk.core.controller.time.monotonic', return_value=0):
                 self.assertTrue(movement.steer(direction, self.state, 10))
             for frame in range(1, 61):
-                with patch('core.controller.time.monotonic', return_value=frame / 60):
+                with patch('grand_theft_walk.core.controller.time.monotonic', return_value=frame / 60):
                     movement.tick(self.state, False)
             if direction in ('left', 'right'):
                 movement.keys.turn.assert_called()
@@ -576,7 +576,7 @@ class ExplorationTests(StateTestCase):
                 movement.keys.set.assert_called_with(movement.walk_modifier | {direction})
 
     def test_deviation_and_death_discard_old_courses(self):
-        with patch('core.controller.Keys'):
+        with patch('grand_theft_walk.core.controller.Keys'):
             movement = Walking()
         movement.terrain = self.terrain
         movement.tick(self.state, True)

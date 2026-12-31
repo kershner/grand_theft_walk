@@ -9,15 +9,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from games.san_andreas.camera import (
+from grand_theft_walk.games.san_andreas.camera import (
     CAMERA_ANCHOR_CALL, CAMERA_ANCHOR_CODE, CAMERA_ANCHOR_ORIGINAL,
     CAMERA_VERTICAL_LEAD, CAMERA_VERTICAL_LEAD_DISABLED, CAMERA_VERTICAL_LEAD_ORIGINAL,
     FIRST_PERSON, ROTATE_PLAYER, FirstPersonCamera, anchor_code,
 )
-from games.san_andreas.game import (
+from grand_theft_walk.games.san_andreas.game import (
     GANG_WARS_ACTIVE, PED_POOL, PED_SIZE, RELATIONSHIP_TABLE,
     Game, RuntimeChanges, WalkingPace, apply_peaceful_mode,
 )
+from grand_theft_walk.games import get_game
 from tests.fixtures import MemoryFixture, bridge_exports
 
 
@@ -37,7 +38,7 @@ class RespawnTests(unittest.TestCase):
         self.mem.module = Mock(return_value={"base": self.module_base, "size": 0x1000})
 
     def test_dry_respawn_retains_the_current_health_write(self):
-        with patch("games.san_andreas.game.random_hospital") as hospital:
+        with patch("grand_theft_walk.games.san_andreas.game.random_hospital") as hospital:
             self.assertTrue(self.game.kill_player(self.state))
         hospital.assert_called_once_with(self.mem, "san_andreas")
         self.assertEqual(self.mem.unpack(self.ped + 0x540, "f"), (0.0,))
@@ -47,8 +48,8 @@ class RespawnTests(unittest.TestCase):
         bridge_exports(self.mem, self.module_base, {"GTWSwimRespawn": 0x700})
         self.mem.write(self.mailbox, struct.pack("<I", 1))
         self.mem.write(self.ped + 0x41, b"\x01")
-        with patch("games.san_andreas.game.random_hospital") as hospital, \
-                patch("games.san_andreas.game.k32.GetTickCount", return_value=-1):
+        with patch("grand_theft_walk.games.san_andreas.game.random_hospital") as hospital, \
+                patch("grand_theft_walk.games.san_andreas.game.k32.GetTickCount", return_value=-1):
             self.assertTrue(self.game.kill_player(self.state))
         hospital.assert_called_once_with(self.mem, "san_andreas")
         self.assertEqual(self.mem.unpack(self.mailbox, "4I"), (1, self.ped, 0x01020304, 0xFFFFFFFF))
@@ -56,7 +57,7 @@ class RespawnTests(unittest.TestCase):
 
     def test_old_bridge_cannot_clear_health_or_set_a_hospital_in_water(self):
         bridge_exports(self.mem, self.module_base, {"GTWInput": 0x700})
-        with patch("games.san_andreas.game.random_hospital") as hospital, self.assertLogs(level="WARNING"):
+        with patch("grand_theft_walk.games.san_andreas.game.random_hospital") as hospital, self.assertLogs(level="WARNING"):
             self.assertFalse(self.game.kill_player(dict(self.state, in_water=True)))
         hospital.assert_not_called()
         self.assertEqual(self.mem.unpack(self.ped + 0x540, "f"), (100.0,))
@@ -152,7 +153,7 @@ class CameraTests(unittest.TestCase):
         path = Path(self.temp.name) / "ZMenuSA.asi"
         data = b"verified camera fixture"
         path.write_bytes(data)
-        self.hash_patch = patch("games.san_andreas.camera.CAMERA_MODULE_SHA256", hashlib.sha256(data).hexdigest())
+        self.hash_patch = patch("grand_theft_walk.games.san_andreas.camera.CAMERA_MODULE_SHA256", hashlib.sha256(data).hexdigest())
         self.hash_patch.start()
         self.addCleanup(self.hash_patch.stop)
         self.module = {"base": 0x10000000, "size": 0x600000, "path": path}
@@ -237,7 +238,7 @@ class CameraTests(unittest.TestCase):
 
     def test_anchor_executes_with_native_x86_calling_convention(self):
         root = Path(__file__).resolve().parents[2]
-        compiler = root / "games/san_andreas/runtime/build/tcc/tcc.exe"
+        compiler = get_game("san_andreas").state_dir / "build/tcc/tcc.exe"
         if not compiler.exists():
             self.skipTest("Native x86 test requires the local TinyCC compiler")
         binary = Path(self.temp.name) / "camera.bin"

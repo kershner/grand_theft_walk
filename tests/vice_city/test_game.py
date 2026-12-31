@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from games.vice_city import game as vc
-from games.vice_city.launch import CAMERA_CONFIG_SHA256, Startup
-from games.vice_city.game import ACTIVE, CAPABILITIES, CONTROL_ACTIONS, COUNTS, FirstPersonCamera, Game, JUMP_SPEED, OBJECT_POOL, OBJECT_SIZE, PATHS, PED_POOL, PED_ZOOM_INDICATOR, PLAYER_INFO, RuntimeChanges, apply_protection, bind_walk_key
+from grand_theft_walk.games.vice_city import game as vc
+from grand_theft_walk.games.vice_city.launch import CAMERA_CONFIG_SHA256, Startup
+from grand_theft_walk.games.vice_city.game import ACTIVE, CAPABILITIES, CONTROL_ACTIONS, COUNTS, FirstPersonCamera, Game, JUMP_SPEED, OBJECT_POOL, OBJECT_SIZE, PATHS, PED_POOL, PED_ZOOM_INDICATOR, PLAYER_INFO, RuntimeChanges, apply_protection, bind_walk_key
 from tests.fixtures import MemoryFixture
 
 
@@ -227,8 +227,8 @@ class CameraTests(unittest.TestCase):
                           controls_disabled=False, in_vehicle=False, cutscene=False,
                           health=100, player_state=0)
         for target, kwargs in (
-            ("games.vice_city.game.CAMERA_MODULE_SHA256", {"new": hashlib.sha256(path.read_bytes()).hexdigest()}),
-            ("games.vice_city.game.Game.snapshot", {"side_effect": lambda: dict(self.state)}),
+            ("grand_theft_walk.games.vice_city.game.CAMERA_MODULE_SHA256", {"new": hashlib.sha256(path.read_bytes()).hexdigest()}),
+            ("grand_theft_walk.games.vice_city.game.Game.snapshot", {"side_effect": lambda: dict(self.state)}),
         ):
             patcher = patch(target, **kwargs)
             patcher.start()

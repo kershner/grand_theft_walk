@@ -6,13 +6,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core.classic import SAVE_SIZE
+from grand_theft_walk.core.classic import SAVE_SIZE
 
 
 class StateTestCase(unittest.TestCase):
     def run(self, result=None):
         with tempfile.TemporaryDirectory() as folder:
-            with patch('core.files.DATABASE', Path(folder) / 'state.sqlite3'):
+            with patch('grand_theft_walk.core.files.DATABASE', Path(folder) / 'state.sqlite3'):
                 return super().run(result)
 
 

@@ -9,18 +9,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from chat.bot import info_text, song_text
-from core.files import sha256
-from core.radio import POSITION_RECORD, Radio, STATIONS, TRACK_RECORD
-from core.radio_cues import load_cues
-from core.runtime import control_request
+from grand_theft_walk.chat.bot import info_text, song_text
+from grand_theft_walk.core.files import sha256
+from grand_theft_walk.core.radio import POSITION_RECORD, Radio, STATIONS, TRACK_RECORD
+from grand_theft_walk.core.radio_cues import load_cues
+from grand_theft_walk.core.runtime import control_request
+from grand_theft_walk.games import get_game
 from tests.fixtures import MemoryFixture, StateTestCase, bridge_exports
 
 
 class RadioTests(StateTestCase):
     def test_native_decoder_guard_preserves_valid_streams_and_rejects_invalid_lengths(self):
         root = Path(__file__).resolve().parents[1]
-        compiler = root / 'games/san_andreas/runtime/build/tcc/tcc.exe'
+        compiler = get_game("san_andreas").state_dir / "build/tcc/tcc.exe"
         if not compiler.exists():
             self.skipTest('Native audio test requires the local TinyCC compiler')
         with tempfile.TemporaryDirectory() as folder:
@@ -71,7 +72,7 @@ class RadioTests(StateTestCase):
         for game in STATIONS:
             radio = self.radio(game)
             request = self.request('random')
-            with patch('core.radio.RANDOM_INTERVAL_SECONDS', 10), patch('core.radio.random.randrange', return_value=2):
+            with patch('grand_theft_walk.core.radio.RANDOM_INTERVAL_SECONDS', 10), patch('grand_theft_walk.core.radio.random.randrange', return_value=2):
                 radio.tick(request, self.state(), now=100)
                 self.assertTrue(radio.on and radio.random_mode)
                 self.assertEqual(radio.station, 2)
@@ -110,7 +111,7 @@ class RadioTests(StateTestCase):
         radio.on = radio.playing = True
         profile = SimpleNamespace(title='GTA V')
         label = b'Example Artist~n~Example Song'
-        with patch('core.radio.k32.GetTickCount', return_value=1000):
+        with patch('grand_theft_walk.core.radio.k32.GetTickCount', return_value=1000):
             radio.mem.write(radio.track_address, TRACK_RECORD.pack(2, 0, 900, label))
             state = {'radio': radio.report()}
             self.assertEqual(song_text(state), 'Example Artist — Example Song • Station: Los Santos Rock Radio')
@@ -138,7 +139,7 @@ class RadioTests(StateTestCase):
         radio = self.radio('gta_iv')
         radio.track_address = 0x101100
         radio.on = radio.playing = True
-        with patch('core.radio.k32.GetTickCount', return_value=1000):
+        with patch('grand_theft_walk.core.radio.k32.GetTickCount', return_value=1000):
             radio.mem.write(radio.track_address, TRACK_RECORD.pack(2, 0, 900, b'Zit! Spotted EXAMPLE: Song: Remix'))
             self.assertEqual(radio.track(), {'artist': 'EXAMPLE', 'title': 'Song: Remix'})
             radio.mem.write(radio.track_address, TRACK_RECORD.pack(4, 0, 950, b'ZiT! Has not spotted your track.'))
@@ -161,7 +162,7 @@ class RadioTests(StateTestCase):
                 radio.cues = load_cues(profile)
                 radio.position_address = 0x101100
                 radio.on = radio.playing = True
-                with patch('core.radio.k32.GetTickCount', return_value=1000):
+                with patch('grand_theft_walk.core.radio.k32.GetTickCount', return_value=1000):
                     radio.mem.write(radio.position_address, POSITION_RECORD.pack(2, 0, 900, 100))
                     self.assertEqual(radio.track(), {'artist': 'Artist', 'title': 'Song'})
                     radio.mem.write(radio.position_address, POSITION_RECORD.pack(4, 0, 900, 200))
@@ -176,7 +177,7 @@ class RadioTests(StateTestCase):
             for action, step in (('next', 1), ('prev', -1)):
                 with self.subTest(game=game, action=action):
                     radio = self.radio(game)
-                    with patch('core.radio.RANDOM_INTERVAL_SECONDS', 10), patch('core.radio.random.randrange', return_value=2):
+                    with patch('grand_theft_walk.core.radio.RANDOM_INTERVAL_SECONDS', 10), patch('grand_theft_walk.core.radio.random.randrange', return_value=2):
                         radio.tick(self.request('random'), self.state(), now=100)
                         radio.tick(self.request(action), self.state(), now=105)
                         selected = (2 + step) % len(STATIONS[game])
@@ -193,7 +194,7 @@ class RadioTests(StateTestCase):
         for game in STATIONS:
             with self.subTest(game=game):
                 radio = self.radio(game)
-                with patch('core.radio.random.randrange', return_value=2):
+                with patch('grand_theft_walk.core.radio.random.randrange', return_value=2):
                     request = self.request('random')
                     radio.tick(request, self.state(), now=1)
                     radio.tick(request, self.state(), now=2)
@@ -245,9 +246,9 @@ class RadioTests(StateTestCase):
             radio.mem.pid = 42
             previous = dict(pid=42, game=game, updated=995., radio=dict(
                 on=True, random=True, station=STATIONS[game][3], next_change_at=1100.))
-            with patch('core.radio.read_state', return_value=previous), \
-                    patch('core.radio.time.time', return_value=1000.), \
-                    patch('core.radio.time.monotonic', return_value=50.):
+            with patch('grand_theft_walk.core.radio.read_state', return_value=previous), \
+                    patch('grand_theft_walk.core.radio.time.time', return_value=1000.), \
+                    patch('grand_theft_walk.core.radio.time.monotonic', return_value=50.):
                 radio.resume('state')
                 self.assertEqual(radio.report()['next_change_at'], 1100.)
             self.assertTrue(radio.on and radio.random_mode)
@@ -264,7 +265,7 @@ class RadioTests(StateTestCase):
             radio.mem.pid = 42
             previous = dict(pid=42, game='vice_city', updated=time.time(), radio=dict(
                 on=on, random=False, station='V-Rock'))
-            with patch('core.radio.read_state', return_value=previous):
+            with patch('grand_theft_walk.core.radio.read_state', return_value=previous):
                 radio.resume('state')
             self.assertEqual(radio.on, on)
             self.assertEqual(radio.station, 4)
@@ -279,7 +280,7 @@ class RadioTests(StateTestCase):
                         dict(radio=dict(on=True, random=True, station='unknown'))):
             radio = self.radio('vice_city')
             radio.mem.pid = 42
-            with patch('core.radio.read_state', return_value=dict(previous, **changes)):
+            with patch('grand_theft_walk.core.radio.read_state', return_value=dict(previous, **changes)):
                 radio.resume('state')
             self.assertFalse(radio.on or radio.random_mode)
             self.assertEqual(radio.mem.u32(radio.address + 12), 0)
@@ -302,11 +303,11 @@ class RadioTests(StateTestCase):
         self.assertTrue(radio.report()['audio_guard'])
         self.assertEqual(radio.report()['invalid_streams_skipped'], 2)
         mem.write(0x101108, struct.pack('<I', 3))
-        with self.assertLogs('core.radio', level='WARNING') as log:
+        with self.assertLogs('grand_theft_walk.core.radio', level='WARNING') as log:
             radio.tick(None, self.state())
         self.assertIn('invalid-length stream', log.output[0])
         self.assertEqual(radio.report()['invalid_streams_skipped'], 3)
-        with patch('core.radio.logger.warning') as warning:
+        with patch('grand_theft_walk.core.radio.logger.warning') as warning:
             radio.tick(None, self.state())
             warning.assert_not_called()
 

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from build.setup import setup
+from tools.setup import setup
 
 
 def digest(data):
@@ -64,7 +64,7 @@ class InstallerTests(StateTestCase):
         for _ in range(2):
             (self.game / "games.san_andreas.game.exe").write_bytes(b"original executable")
             self.assertFalse(self.installer.check()["ok"])
-            with self.assertRaisesRegex(ValueError, r"Run build\\setup\\Setup.cmd -Action Repair"):
+            with self.assertRaisesRegex(ValueError, r"Run tools\\setup\\Setup.cmd -Action Repair"):
                 self.installer.apply("install")
             self.installer.apply("repair")
             self.assertEqual(self.record(), original)
@@ -98,7 +98,7 @@ class InstallerTests(StateTestCase):
                 raise OSError("simulated write failure")
             return put(source, target)
 
-        with patch("build.setup.setup.put_file", side_effect=fail_second_write), self.assertRaises(OSError):
+        with patch("tools.setup.setup.put_file", side_effect=fail_second_write), self.assertRaises(OSError):
             self.installer.apply("install")
         self.assertEqual((self.game / "games.san_andreas.game.exe").read_bytes(), b"original executable")
         self.assertFalse((self.game / "options.ini").exists())
@@ -116,7 +116,7 @@ class InstallerTests(StateTestCase):
                 raise KeyboardInterrupt()
             return put(source, target)
 
-        with patch("build.setup.setup.put_file", side_effect=interrupt_second_write), self.assertRaises(KeyboardInterrupt):
+        with patch("tools.setup.setup.put_file", side_effect=interrupt_second_write), self.assertRaises(KeyboardInterrupt):
             self.installer.apply("install")
 
 

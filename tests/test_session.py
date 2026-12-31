@@ -8,9 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from core import session
-from core.winmemory import module_export
-from games import ACTIVE_GAMES, get_game
+from grand_theft_walk.core import session
+from grand_theft_walk.core.winmemory import module_export
+from grand_theft_walk.games import ACTIVE_GAMES, get_game
 from tests.fixtures import MemoryFixture, bridge_exports
 
 
@@ -127,7 +127,7 @@ class LaunchTests(StateTestCase):
         self.stack.enter_context(patch.object(session, "process_mutex"))
         self.pids = self.stack.enter_context(patch.object(session, "game_pids", side_effect=[[] for _ in ACTIVE_GAMES] + [[123]]))
         self.status = self.stack.enter_context(patch.object(session, "component_status", return_value={"setup_matches": True}))
-        self.digest = self.stack.enter_context(patch("core.files.sha256"))
+        self.digest = self.stack.enter_context(patch("grand_theft_walk.core.files.sha256"))
         self.process = Mock(pid=123)
         self.process.poll.return_value = None
         self.spawn = self.stack.enter_context(patch.object(session.subprocess, "Popen", return_value=self.process))

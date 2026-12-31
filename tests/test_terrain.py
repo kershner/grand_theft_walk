@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from core.terrain import HEADER, MAX_RAYS, RAY, NativeTerrain, TerrainNavigator, TerrainProbe, WalkingPilot
+from grand_theft_walk.core.terrain import HEADER, MAX_RAYS, RAY, NativeTerrain, TerrainNavigator, TerrainProbe, WalkingPilot
 from tests.fixtures import bridge_exports
 
 
@@ -37,16 +37,16 @@ class MailboxTests(unittest.TestCase):
         mem = Memory()
         bridge_exports(mem, 0, {"GTWTerrain": 0x1000})
         mem.write(0x1000, HEADER.pack(1, 1, 1, 0, 0, 0, 0))
-        with patch('core.terrain.read_json', return_value={'terrain_rva': 64, 'sha256': 'pinned'}), \
-                patch('core.terrain.sha256', return_value='rebuilt'):
+        with patch('grand_theft_walk.core.terrain.read_json', return_value={'terrain_rva': 64, 'sha256': 'pinned'}), \
+                patch('grand_theft_walk.core.terrain.sha256', return_value='rebuilt'):
             sensor = NativeTerrain(mem)
         self.assertTrue(sensor.enabled)
         self.assertEqual(sensor.address, 0x1000)
 
     def sensor(self):
         mem = Memory()
-        with patch('core.terrain.read_json', return_value={'terrain_rva': 64, 'sha256': 'pinned'}), \
-                patch('core.terrain.sha256', return_value='pinned'):
+        with patch('grand_theft_walk.core.terrain.read_json', return_value={'terrain_rva': 64, 'sha256': 'pinned'}), \
+                patch('grand_theft_walk.core.terrain.sha256', return_value='pinned'):
             return NativeTerrain(mem), mem
 
     def test_bounded_batch_is_not_consumed_until_matching_completion(self):
@@ -72,8 +72,8 @@ class MailboxTests(unittest.TestCase):
         sensor, mem = self.sensor()
         for header in ((2, 1, 1, 0, 0, 0, 0), (1, 1, 1, 2, 1, 0, 0)):
             mem.write(64, HEADER.pack(*header))
-            with patch('core.terrain.read_json', return_value={'terrain_rva': 64, 'sha256': 'pinned'}), \
-                    patch('core.terrain.sha256', return_value='pinned'):
+            with patch('grand_theft_walk.core.terrain.read_json', return_value={'terrain_rva': 64, 'sha256': 'pinned'}), \
+                    patch('grand_theft_walk.core.terrain.sha256', return_value='pinned'):
                 self.assertFalse(NativeTerrain(mem).enabled)
 
 
@@ -199,12 +199,12 @@ class ProbeTests(unittest.TestCase):
 
     def test_unverified_shoreline_fallback_keeps_each_turn_short(self):
         import math
-        from core.navigation import angle_delta
+        from grand_theft_walk.core.navigation import angle_delta
 
         pilot = WalkingPilot(SimpleNamespace(enabled=False))
         facing = 0.
         angles = (20, 40, 23, 38, 22, 36)
-        with patch('core.terrain.random.uniform', side_effect=map(math.radians, angles)) as draw:
+        with patch('grand_theft_walk.core.terrain.random.uniform', side_effect=map(math.radians, angles)) as draw:
             for turn, degrees in enumerate(angles):
                 pilot.avoid_water((0., 0., 2.), facing, turn * 3.)
                 self.assertAlmostEqual(math.degrees(angle_delta(pilot.course, facing)), -degrees)
@@ -225,7 +225,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_short_shoreline_return_avoids_both_failed_retreat_directions(self):
         import math
-        from core.navigation import angle_delta
+        from grand_theft_walk.core.navigation import angle_delta
 
         terrain = SimpleNamespace(enabled=True,
             ground=lambda x, y, z, now, **kw: (x, y, 2.),
@@ -311,7 +311,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_failed_shoreline_retreat_continues_sweeping_for_pier_exit(self):
         import math
-        from core.navigation import angle_delta
+        from grand_theft_walk.core.navigation import angle_delta
 
         pilot = WalkingPilot(SimpleNamespace())
         facing = 0.

@@ -7,10 +7,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from chat.dev import create_app
-from core.files import write_state, read_state
-from games import Capabilities
-from games.gta_v.game import CAPABILITIES as GTA_V_CAPABILITIES
+from grand_theft_walk.chat.dev import create_app
+from grand_theft_walk.core.files import write_state, read_state
+from grand_theft_walk.games import Capabilities
+from grand_theft_walk.games.gta_v.game import CAPABILITIES as GTA_V_CAPABILITIES
 
 
 class ChatFixture(StateTestCase):
@@ -230,7 +230,7 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
                 self.assertEqual(updated["walking"], walking)
         self.assertEqual(self.client.get("/chat").json["messages"], [])
         expected = self.control()
-        with self.assertLogs("chat.bot", level="WARNING"):
+        with self.assertLogs("grand_theft_walk.chat.bot", level="WARNING"):
             for command in ("up 0", "down 21", "center 5", "up nope"):
                 self.command(command)
                 self.assertEqual(self.control(), expected)
@@ -244,7 +244,7 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
         self.assertIn("60 seconds", self.client.get("/chat").json["messages"][-1])
         halfway = self.timer.call_args_list[-2]
         self.assertEqual(halfway.args[0], 30)
-        with patch("core.missions.time.monotonic", return_value=self.voting.closes_at-30):
+        with patch("grand_theft_walk.core.missions.time.monotonic", return_value=self.voting.closes_at-30):
             halfway.args[1]()
         reminder = self.client.get("/chat").json["messages"][-1]
         self.assertIn("Vote halfway!", reminder)
@@ -325,7 +325,7 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
         schedule = dict(phase='live', deadline=now + 720, next_start_at=now + 900,
                         next_game='vice_city', later_game='gta_iii')
         bot = self.app.extensions['gtw_bot']
-        with patch.object(bot, '_schedule', return_value=schedule), patch('chat.bot.time.time', return_value=now):
+        with patch.object(bot, '_schedule', return_value=schedule), patch('grand_theft_walk.chat.bot.time.time', return_value=now):
             self.command('info')
             info = self.client.get('/chat').json['messages'][-1]
             self.assertIn('Vice City in 15m • Later: GTA III', info)
@@ -338,7 +338,7 @@ class ChatIntegrationTests(ChatProtocolContract, ChatFixture):
 
 
     def test_invalid_movement_is_silent_and_help_remains_available(self):
-        with self.assertLogs("chat.bot", level="WARNING"):
+        with self.assertLogs("grand_theft_walk.chat.bot", level="WARNING"):
             for command in (
                 "l 0",
                 "r 21",
@@ -392,7 +392,7 @@ class GTAVChatIntegrationTests(ChatFixture):
         for now in range(0, 150, 5):
             self.assertEqual(bot.poll_events(include_announcements=False, now=now), [])
             if now == 30:
-                with patch("chat.bot.time.monotonic", return_value=now):
+                with patch("grand_theft_walk.chat.bot.time.monotonic", return_value=now):
                     self.command("info")
         messages = bot.poll_events(include_announcements=False, now=150)
         self.assertEqual(len(messages), 1)
@@ -407,7 +407,7 @@ class GTAVChatIntegrationTests(ChatFixture):
 
 
 class GTAIVChatIntegrationTests(GTAVChatIntegrationTests):
-    from games.gta_iv.game import CAPABILITIES as swimming_capabilities
+    from grand_theft_walk.games.gta_iv.game import CAPABILITIES as swimming_capabilities
 
     game = "gta_iv"
 

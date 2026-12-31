@@ -5,13 +5,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from chat.bot import location_text
-from core.controls import HighJump
-from core.controller import Controller, NO_PROGRESS_SECONDS
-from core.runtime import control_request
-from core.terrain import WalkingPilot
-from games.gta_iv import game as gta_iv
-from games.gta_iv.game import (
+from grand_theft_walk.chat.bot import location_text
+from grand_theft_walk.core.controls import HighJump
+from grand_theft_walk.core.controller import Controller, NO_PROGRESS_SECONDS
+from grand_theft_walk.core.runtime import control_request
+from grand_theft_walk.core.terrain import WalkingPilot
+from grand_theft_walk.games.gta_iv import game as gta_iv
+from grand_theft_walk.games.gta_iv.game import (
     CAPABILITIES, LOCATION, WORLD, WORLD_AIRBORNE, WORLD_CAMERA, WORLD_LOADED, WORLD_WATER,
     Game, make_terrain,
 )
@@ -30,7 +30,7 @@ class GTAIVInfoTests(unittest.TestCase):
         )
         game = Game(memory)
         game.world_address = 100
-        with patch("games.gta_iv.game.k32.GetTickCount", return_value=501):
+        with patch("grand_theft_walk.games.gta_iv.game.k32.GetTickCount", return_value=501):
             location = game.location(game.bridge_state())
         self.assertEqual(location_text({"location": location}),
                          "Broker Bridge, Rotterdam Hill • Monday 6:05 PM • Rain • heading north")
@@ -44,7 +44,7 @@ class GTAIVInfoTests(unittest.TestCase):
         )
         game = Game(memory)
         game.world_address = 100
-        with patch("games.gta_iv.game.k32.GetTickCount", return_value=501):
+        with patch("grand_theft_walk.games.gta_iv.game.k32.GetTickCount", return_value=501):
             location = game.location(game.bridge_state())
         self.assertEqual(location_text({"location": location}), "Liberty City • heading north")
 
@@ -97,7 +97,7 @@ class GTAIVNavigationTests(unittest.TestCase):
         game = Game(SimpleNamespace(read=lambda *_: header, u32=lambda _: 2,
                                     unpack=lambda *_: (0.,)))
         game.world_address = 100
-        with patch("games.gta_iv.game.k32.GetTickCount", return_value=501):
+        with patch("grand_theft_walk.games.gta_iv.game.k32.GetTickCount", return_value=501):
             swimming = dict(state, **game.bridge_state())
         controller.movement.terrain = make_terrain(None)
         controller.no_progress = controller.respawn_vote = None

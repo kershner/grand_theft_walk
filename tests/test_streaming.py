@@ -7,10 +7,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from games import get_game
-from streaming import launch as launcher
-from streaming.launch import OBS
-from streaming.obs import poster_message
+from grand_theft_walk.games import get_game
+from grand_theft_walk.streaming import launch as launcher
+from grand_theft_walk.streaming.launch import OBS
+from grand_theft_walk.streaming.obs import poster_message
 
 
 class ReadinessTests(StateTestCase):
@@ -52,8 +52,8 @@ class ReadinessTests(StateTestCase):
         control.snapshot.side_effect = [{"ready": False}, {"ready": False}, {"ready": True, "pid": 123}]
         games = launcher.ManagedGames({})
         with patch.object(launcher, 'WalkerControl', return_value=control), \
-                patch('core.winmemory.game_pids', return_value=[]), \
-                patch('core.manager.session_command', return_value=(['launcher'], Path('.'))), \
+                patch('grand_theft_walk.core.winmemory.game_pids', return_value=[]), \
+                patch('grand_theft_walk.core.manager.session_command', return_value=(['launcher'], Path('.'))), \
                 patch.object(launcher.subprocess, 'Popen', return_value=process) as spawn, \
                 patch.object(games, 'focus') as focus, patch.object(games, 'walking') as walking:
             self.assertFalse(games.prepare('san_andreas'))
@@ -142,13 +142,13 @@ class OBSOwnershipTests(StateTestCase):
         process.terminate.assert_not_called()
         process.kill.assert_not_called()
 
-    @patch('streaming.launch.configure_backgrounds')
+    @patch('grand_theft_walk.streaming.launch.configure_backgrounds')
     def test_reloading_owned_live_broadcast_preserves_on_air_scene_and_text(self, backgrounds):
         client = Mock()
         client.get_stream_status.return_value.output_active = True
         obs = OBS({'scheduled': True, 'recover_owned': True})
-        with patch('streaming.launch.psutil.process_iter', return_value=[SimpleNamespace(info={'name': 'obs64.exe'})]), \
-                patch('streaming.launch.obsws_python.ReqClient', return_value=client):
+        with patch('grand_theft_walk.streaming.launch.psutil.process_iter', return_value=[SimpleNamespace(info={'name': 'obs64.exe'})]), \
+                patch('grand_theft_walk.streaming.launch.obsws_python.ReqClient', return_value=client):
             obs.prepare('san_andreas')
         self.assertTrue(obs.started_stream)
         backgrounds.assert_not_called()
@@ -157,15 +157,15 @@ class OBSOwnershipTests(StateTestCase):
         client.start_stream.assert_not_called()
         client.stop_stream.assert_not_called()
 
-    @patch('streaming.launch.configure_backgrounds')
+    @patch('grand_theft_walk.streaming.launch.configure_backgrounds')
     def test_existing_live_stream_is_never_stopped(self, backgrounds):
         client = Mock()
         client.get_stream_status.return_value.output_active = True
         obs = OBS({"profile": "Managed", "scene_collection": "Games",
                    "scenes": {"vice_city": "VC"}, "settle_seconds": 0})
-        with patch("streaming.launch.psutil.process_iter", return_value=[SimpleNamespace(info={"name": "obs64.exe"})]), \
-                patch("streaming.launch.obsws_python.ReqClient", return_value=client), \
-                patch("streaming.launch.subprocess.Popen") as popen:
+        with patch("grand_theft_walk.streaming.launch.psutil.process_iter", return_value=[SimpleNamespace(info={"name": "obs64.exe"})]), \
+                patch("grand_theft_walk.streaming.launch.obsws_python.ReqClient", return_value=client), \
+                patch("grand_theft_walk.streaming.launch.subprocess.Popen") as popen:
             obs.prepare("vice_city")
             obs.start_stream()
             obs.close()
@@ -178,13 +178,13 @@ class OBSOwnershipTests(StateTestCase):
         client.disconnect.assert_called_once()
         self.assertFalse(obs.started_stream)
 
-    @patch('streaming.launch.configure_backgrounds')
+    @patch('grand_theft_walk.streaming.launch.configure_backgrounds')
     def test_scene_selected_before_stream_and_owned_stream_stops(self, backgrounds):
         client = Mock()
         client.get_stream_status.return_value.output_active = False
         obs = OBS({"scenes": {"vice_city": "VC"}, "settle_seconds": 0})
-        with patch("streaming.launch.psutil.process_iter", return_value=[SimpleNamespace(info={"name": "obs64.exe"})]), \
-                patch("streaming.launch.obsws_python.ReqClient", return_value=client):
+        with patch("grand_theft_walk.streaming.launch.psutil.process_iter", return_value=[SimpleNamespace(info={"name": "obs64.exe"})]), \
+                patch("grand_theft_walk.streaming.launch.obsws_python.ReqClient", return_value=client):
             obs.prepare("vice_city")
         client.set_current_program_scene.assert_called_once_with("VC")
         client.start_stream.assert_not_called()
@@ -198,15 +198,15 @@ class OBSOwnershipTests(StateTestCase):
 
 class ScheduledBroadcastTests(StateTestCase):
     def setUp(self):
-        from core.config import BroadcastSchedule
+        from grand_theft_walk.core.config import BroadcastSchedule
         self.Schedule = BroadcastSchedule
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.stack.enter_context(patch('core.files.DATABASE', self.root / 'runtime/app.sqlite3'))
-        self.stack.enter_context(patch('core.config.ROOT', self.root))
+        self.stack.enter_context(patch('grand_theft_walk.core.files.DATABASE', self.root / 'runtime/app.sqlite3'))
+        self.stack.enter_context(patch('grand_theft_walk.core.config.ROOT', self.root))
         self.path = self.root / 'runtime/schedule-prod.json'
         self.now = self.at('2026-11-25T09:00:00')
 
@@ -216,7 +216,7 @@ class ScheduledBroadcastTests(StateTestCase):
 
     def schedule(self, now=None):
         now = self.now if now is None else now
-        with patch('core.config.time.time', return_value=now):
+        with patch('grand_theft_walk.core.config.time.time', return_value=now):
             return self.Schedule({}, now=now, path=self.path)
 
     def test_seven_full_blocks_then_overnight_rotation(self):
@@ -283,7 +283,7 @@ class ScheduledBroadcastTests(StateTestCase):
             self.assertEqual(restored.data['lineup']['priority'], [plan[2]['game']])
 
     def test_saved_vice_city_slot_previews_gta_v_after_gta_iii(self):
-        from core.files import write_state
+        from grand_theft_walk.core.files import write_state
 
         now = self.at('2026-12-10T19:00:00')
         order = ['san_andreas', 'vice_city', 'gta_iii', 'gta_v']
@@ -340,7 +340,7 @@ class ScheduledBroadcastTests(StateTestCase):
         self.assertEqual(schedule.data['next_start_at'], self.at('2026-11-26T09:03:00'))
 
     def test_chat_announces_next_game_once_at_each_slot_midpoint(self):
-        from chat.bot import ChatBot, schedule_countdown
+        from grand_theft_walk.chat.bot import ChatBot, schedule_countdown
         schedule = self.Schedule({'SCHEDULE': {'poster_minutes': 22}}, now=self.now, path=self.path)
         plan = schedule.upcoming(self.now)
         _, next_slot, later_slot = plan[:3]
@@ -351,9 +351,9 @@ class ScheduledBroadcastTests(StateTestCase):
         control = Mock(snapshot=Mock(return_value={}))
         bot = ChatBot(control=control, schedule_record=self.path)
         midpoint = self.now + 3600
-        with patch('chat.bot.time.time', return_value=midpoint - 1):
+        with patch('grand_theft_walk.chat.bot.time.time', return_value=midpoint - 1):
             self.assertEqual(bot.poll_announcements(), [])
-        with patch('chat.bot.time.time', return_value=midpoint):
+        with patch('grand_theft_walk.chat.bot.time.time', return_value=midpoint):
             expected = f'{next_title} in 1h22m • Later: {later_title}'
             self.assertEqual(schedule_countdown(bot._schedule()), expected)
             self.assertEqual(bot.poll_announcements(), [expected])
@@ -365,22 +365,22 @@ class ScheduledBroadcastTests(StateTestCase):
         schedule.data['blocks_completed'] = schedule.BLOCKS_PER_DAY - 1
         start = schedule.data['next_start_at']
         schedule.start(start)
-        with patch('chat.bot.time.time', return_value=start + 3600):
+        with patch('grand_theft_walk.chat.bot.time.time', return_value=start + 3600):
             self.assertEqual(bot.poll_announcements(), [f'Stream ending in 1h22m.  Back tomorrow with {tomorrow_title}'])
 
     def test_chat_final_slot_says_later_today_after_midnight(self):
-        from chat.bot import ChatBot
+        from grand_theft_walk.chat.bot import ChatBot
         start = self.at('2026-11-25T23:59:00')
         schedule = self.schedule(start)
         schedule.data['blocks_completed'] = schedule.BLOCKS_PER_DAY - 1
         schedule.start(start)
         next_title = get_game(schedule.upcoming(start)[0]['game']).title
         bot = ChatBot(control=Mock(snapshot=Mock(return_value={})), schedule_record=self.path)
-        with patch('chat.bot.time.time', return_value=start + 3600):
+        with patch('grand_theft_walk.chat.bot.time.time', return_value=start + 3600):
             self.assertEqual(bot.poll_announcements(), [f'Stream ending in 1h3m.  Back later today with {next_title}'])
 
     def test_chat_midpoint_preserves_elapsed_gameplay_after_retry(self):
-        from chat.bot import ChatBot
+        from grand_theft_walk.chat.bot import ChatBot
         schedule = self.schedule()
         plan = schedule.upcoming(self.now)
         next_title = get_game(plan[1]['game']).title
@@ -390,9 +390,9 @@ class ScheduledBroadcastTests(StateTestCase):
         resumed_at = self.now + 1860
         schedule.start(resumed_at)
         bot = ChatBot(control=Mock(snapshot=Mock(return_value={})), schedule_record=self.path)
-        with patch('chat.bot.time.time', return_value=resumed_at + 1799):
+        with patch('grand_theft_walk.chat.bot.time.time', return_value=resumed_at + 1799):
             self.assertEqual(bot.poll_announcements(), [])
-        with patch('chat.bot.time.time', return_value=resumed_at + 1800):
+        with patch('grand_theft_walk.chat.bot.time.time', return_value=resumed_at + 1800):
             self.assertEqual(bot.poll_announcements(), [f'{next_title} in 1h3m • Later: {later_title}'])
 
     def test_midnight_and_early_morning_starts_are_deferred_even_when_requested(self):
@@ -527,7 +527,7 @@ class ScheduledBroadcastTests(StateTestCase):
         self.assertEqual(schedule.allowed_start(now), opening)
 
     def test_saved_overnight_wait_is_preserved(self):
-        from core.files import write_state
+        from grand_theft_walk.core.files import write_state
         now = self.at('2026-11-26T00:30:00')
         write_state(self.path, dict(game='vice_city', phase='overnight',
                                    deadline=now + 1800, next_start_at=self.at('2026-11-26T09:00:00'),
@@ -538,7 +538,7 @@ class ScheduledBroadcastTests(StateTestCase):
         self.assertIn(schedule.data['game'], schedule.games)
 
     def test_resuming_final_stream_preserves_gameplay_and_morning_deferral(self):
-        from core.files import read_state, write_state
+        from grand_theft_walk.core.files import read_state, write_state
         now = self.at('2026-11-25T21:00:00')
         schedule = self.schedule(now)
         schedule.data['blocks_completed'] = 6
@@ -556,7 +556,7 @@ class ScheduledBroadcastTests(StateTestCase):
     def test_uninterrupted_live_stream_retains_its_original_end_time(self):
         schedule = self.schedule()
         schedule.start(self.now)
-        with patch('core.config.time.time', return_value=self.now + 900):
+        with patch('grand_theft_walk.core.config.time.time', return_value=self.now + 900):
             restored = self.Schedule({}, now=self.now + 900, path=self.path, resume_live=True)
         self.assertEqual(restored.data['phase'], 'live')
         self.assertEqual(restored.data['started_at'], self.now)
@@ -610,7 +610,9 @@ class ScheduledBroadcastTests(StateTestCase):
 
     def check_countdown_and_closing(self, stop_fails=False, cleanup_fails=False, skip_countdown=False):
         from copy import deepcopy
-        from chat import twitch
+        from logging import NullHandler
+        from grand_theft_walk.chat import twitch
+        from grand_theft_walk.streaming import social
         records, events, clock = {}, [], [self.now]
         games_in_order = [slot['game'] for slot in self.schedule().upcoming(self.now)]
         opening = self.now + (0 if skip_countdown else 180)
@@ -676,9 +678,12 @@ class ScheduledBroadcastTests(StateTestCase):
                 raise KeyboardInterrupt
             clock[0] += 1 if any(0 < start - clock[0] <= 5 for start in walks) else 5
         worker.submit.return_value.done.return_value = False
+        social_log = NullHandler()
         replacements = [
-            patch('core.files.StateStore', return_value=store),
+            patch('grand_theft_walk.core.files.StateStore', return_value=store),
             patch.object(launcher, 'ROOT', self.root),
+            patch.object(social, 'ROOT', self.root),
+            patch.object(social, 'RotatingFileHandler', return_value=social_log),
             patch.object(launcher.time, 'time', side_effect=lambda: clock[0]),
             patch.object(launcher.time, 'monotonic', side_effect=lambda: clock[0]),
             patch.object(launcher.time, 'sleep', side_effect=tick),
@@ -690,9 +695,10 @@ class ScheduledBroadcastTests(StateTestCase):
             patch.object(launcher, 'wait_for_chat'),
             patch.object(launcher, 'state_exists', return_value=True),
             patch.object(launcher, 'twitch_settings'),
-            patch('chat.oauth.OAuthTokens'), patch.object(twitch, 'StreamMetadata'),
-            patch('core.winmemory.process_mutex', return_value=nullcontext())]
+            patch('grand_theft_walk.chat.oauth.OAuthTokens'), patch.object(twitch, 'StreamMetadata'),
+            patch('grand_theft_walk.core.winmemory.process_mutex', return_value=nullcontext())]
         with ExitStack() as stack:
+            stack.callback(social.logger.removeHandler, social_log)
             for replacement in replacements:
                 stack.enter_context(replacement)
             with self.assertRaisesRegex(RuntimeError, 'Game did not close') if cleanup_fails else nullcontext():
@@ -725,7 +731,7 @@ class ScheduledBroadcastTests(StateTestCase):
 
 class PosterTitleTests(StateTestCase):
     def test_compact_duration_boundaries(self):
-        from core.formatting import duration_text
+        from grand_theft_walk.core.formatting import duration_text
         for seconds, expected in ((-1, '0s'), (0, '0s'), (0.1, '1s'), (19, '19s'),
                                   (60, '1m'), (65, '1m5s'), (3600, '1h'), (3665, '1h1m5s')):
             with self.subTest(seconds=seconds):
@@ -734,7 +740,7 @@ class PosterTitleTests(StateTestCase):
     def test_obs_closing_lines_and_stale_countdown_clearing(self):
         obs = OBS({})
         obs.client = Mock()
-        with patch('streaming.launch.time.time', return_value=1000):
+        with patch('grand_theft_walk.streaming.launch.time.time', return_value=1000):
             obs.update_poster_text('vice_city', 'ending', deadline=1019, next_game='gta_iii')
             updates = obs.client.set_input_settings.call_args_list
             self.assertEqual(updates[0].args, ('GTW Status - vice_city', {'text': 'Back in a while with GTA III!'}, True))
@@ -750,7 +756,7 @@ class PosterTitleTests(StateTestCase):
         obs.client.get_current_preview_scene.return_value.current_preview_scene_name = 'VC'
         obs.poster_layout_pending = True
         obs.show_game('vice_city')
-        with patch('streaming.launch.configure_backgrounds') as backgrounds:
+        with patch('grand_theft_walk.streaming.launch.configure_backgrounds') as backgrounds:
             obs.update_poster_text('vice_city', 'waiting')
             obs.update_poster_text('vice_city', 'waiting')
         backgrounds.assert_called_once_with(obs.client, obs.settings)
@@ -829,19 +835,19 @@ class PosterTitleTests(StateTestCase):
             self.assertEqual(OBS({}, audio_mute_record=record).muted_game_inputs, [])
 
     def setUp(self):
-        from chat.twitch import StreamMetadata
+        from grand_theft_walk.chat.twitch import StreamMetadata
         self.metadata = StreamMetadata({}, Mock(), 'san_andreas')
         self.metadata.broadcaster_id = 'broadcaster'
         self.metadata.game_id = 'game'
         self.metadata.request = Mock()
 
     def test_opening_title_matches_poster_each_second(self):
-        from chat.twitch import CATEGORIES
+        from grand_theft_walk.chat.twitch import CATEGORIES
         self.metadata.request.return_value.json.return_value = {
             'data': [{'id': 'gta3', 'name': CATEGORIES['gta_iii']}]}
         schedule = {'phase': 'starting', 'game': 'gta_iii', 'next_start_at': 430}
         for now, remaining in ((100, '5m30s'), (101, '5m29s')):
-            with patch('chat.twitch.time.time', return_value=now):
+            with patch('grand_theft_walk.chat.twitch.time.time', return_value=now):
                 self.assertTrue(self.metadata.update({}, now=now, schedule=schedule))
             title = self.metadata.request.call_args.kwargs['json']['title']
             self.assertEqual(self.metadata.request.call_args.kwargs['json']['game_id'], 'gta3')
@@ -852,7 +858,7 @@ class PosterTitleTests(StateTestCase):
         for final, prefix in ((False, 'Back in a while'), (True, 'Back tomorrow')):
             for game, title in (('vice_city', 'Vice City'), ('san_andreas', 'San Andreas'), ('gta_iii', 'GTA III')):
                 schedule = dict(phase='ending', next_start_at=8200, deadline=1180, next_game=game, final_stream=final)
-                with patch('chat.twitch.time.time', return_value=1000):
+                with patch('grand_theft_walk.chat.twitch.time.time', return_value=1000):
                     self.metadata.update({}, now=1000, schedule=schedule)
                 expected = f'{prefix} with {title}! Stream ends in 3m'
                 self.assertEqual(self.metadata.request.call_args.kwargs['json']['title'], expected)
@@ -860,11 +866,11 @@ class PosterTitleTests(StateTestCase):
         self.assertTrue(poster_message('ending', now=1200, deadline=1180, next_game='vice_city').endswith('0s'))
 
     def test_chat_warning_and_closing_countdown_use_next_game(self):
-        from chat.bot import ChatBot
+        from grand_theft_walk.chat.bot import ChatBot
         bot = ChatBot(control=Mock())
         schedule = dict(phase='live', deadline=1601, next_start_at=1781, slot_id='first', next_game='vice_city',
                         final_stream=False)
-        with patch.object(bot, '_schedule', return_value=schedule), patch('chat.bot.time.time', return_value=1000):
+        with patch.object(bot, '_schedule', return_value=schedule), patch('grand_theft_walk.chat.bot.time.time', return_value=1000):
             self.assertEqual(bot._schedule_warning(), [])
             schedule['deadline'] = 1600
             self.assertEqual(bot._schedule_warning(), ['Switching to Vice City in 10 minutes!'])
@@ -884,12 +890,12 @@ class PosterTitleTests(StateTestCase):
         self.assertEqual(title, "San Andreas walkin' soon...")
 
     def test_twitch_rate_limit_honors_the_reset_window(self):
-        from chat.twitch import StreamMetadata, TwitchRateLimit
+        from grand_theft_walk.chat.twitch import StreamMetadata, TwitchRateLimit
         self.metadata.params = {'CLIENT_ID': 'test'}
         self.metadata.tokens.ensure_fresh.return_value = {'access_token': 'test'}
         response = SimpleNamespace(status_code=429, headers={'Ratelimit-Reset': '1090'})
-        with patch('chat.twitch.requests.request', return_value=response), \
-                patch('chat.twitch.time.time', return_value=1000):
+        with patch('grand_theft_walk.chat.twitch.requests.request', return_value=response), \
+                patch('grand_theft_walk.chat.twitch.time.time', return_value=1000):
             with self.assertRaises(TwitchRateLimit) as error:
                 StreamMetadata.request(self.metadata, 'PATCH', 'channels')
         self.assertEqual(error.exception.retry_after, 91)

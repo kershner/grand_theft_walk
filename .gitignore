@@ -1,16 +1,18 @@
 # Keep portable installer metadata; transfer binary payloads in the suite ZIP.
-/games/*/installer/*
-!/games/*/installer/manifest.json
-!/games/*/installer/first-person.json
-!/games/*/installer/graphics.json
-!/games/*/installer/background.json
-!/games/*/installer/downloads.lock.json
+/grand_theft_walk/games/*/installer/*
+!/grand_theft_walk/games/*/installer/manifest.json
+!/grand_theft_walk/games/*/installer/first-person.json
+!/grand_theft_walk/games/*/installer/graphics.json
+!/grand_theft_walk/games/*/installer/background.json
+!/grand_theft_walk/games/*/installer/downloads.lock.json
 
 # Paths, checkpoints and recovery records belong to the destination computer.
-/games/san_andreas/docs/SOURCES.txt
+/grand_theft_walk/games/san_andreas/docs/SOURCES.txt
+/grand_theft_walk/core/runtime/
+/games/
 /core/runtime/
 /runtime/
-/games/*/runtime/
+/grand_theft_walk/games/*/runtime/
 .gtw-suite/
 .gtw-classic-setup/
 .sa-first-person-setup/
@@ -30,9 +32,9 @@ __pycache__/
 coverage.xml
 htmlcov/
 # Build sources are versioned; generated staging directories are not.
-/build/staging/
-/build/suite-*/
-/build/setup-*/
+/tools/staging/
+/tools/suite-*/
+/tools/setup-*/
 /dist/
 *.egg-info/
 
@@ -46,15 +48,15 @@ htmlcov/
 !.env.template
 
 # Native build intermediates
-/core/native/*.def
-/core/native/*.o
-/core/native/*.obj
-/core/native/*.pdb
-/core/native/*.ilk
-/core/native/*.exp
-/core/native/*.lib
-!/core/native/save_bridge.dll
-!/core/native/save_request.exe
+/grand_theft_walk/core/native/*.def
+/grand_theft_walk/core/native/*.o
+/grand_theft_walk/core/native/*.obj
+/grand_theft_walk/core/native/*.pdb
+/grand_theft_walk/core/native/*.ilk
+/grand_theft_walk/core/native/*.exp
+/grand_theft_walk/core/native/*.lib
+!/grand_theft_walk/core/native/save_bridge.dll
+!/grand_theft_walk/core/native/save_request.exe
 
 # Logs, temporary files, and editor/OS clutter
 *.log
@@ -69,8 +71,8 @@ htmlcov/
 Thumbs.db
 Desktop.ini
 SOURCES.txt
-build/native/SOURCES.md
-misc/music/
+tools/native/SOURCES.md
+assets/music/
 
 # Threads app credentials and user tokens
 /threads_credentials.json

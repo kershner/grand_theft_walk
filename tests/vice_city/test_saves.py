@@ -1,13 +1,13 @@
 """Vice City startup, checkpoint selection, autosaves, and recovery."""
 
-from core.files import read_state, write_state
+from grand_theft_walk.core.files import read_state, write_state
 from tests.fixtures import StateTestCase
 import hashlib
 import struct
 import tempfile
 from pathlib import Path
 
-from games.vice_city.game import Autosave, SAVE_PREFIX, valid_save
+from grand_theft_walk.games.vice_city.game import Autosave, SAVE_PREFIX, valid_save
 from tests.fixtures import FakeBridge, MemoryFixture, classic_checkpoint as checkpoint
 
 
@@ -64,7 +64,7 @@ class AutosaveTests(StateTestCase):
         self.assertTrue(self.saver.tick(self.state, 60))
         self.path.write_bytes(b"partial")
         self.bridge.result = {"status": "saved"}
-        with self.assertLogs("core.saves", level="WARNING"):
+        with self.assertLogs("grand_theft_walk.core.saves", level="WARNING"):
             self.saver.tick(self.state, 60.1)
         self.assertEqual(self.path.read_bytes(), self.original)
         self.assertTrue(valid_save(self.saver.backup))

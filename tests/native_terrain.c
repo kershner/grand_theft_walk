@@ -2,7 +2,7 @@
    tcc -o runtime/native-terrain-tests.exe tests/native_terrain.c */
 #include <assert.h>
 #include <stdio.h>
-#include "../build/native/background_input.c"
+#include "../tools/native/background_input.c"
 
 static int calls;
 

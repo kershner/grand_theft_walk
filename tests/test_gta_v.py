@@ -4,16 +4,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from core.controls import HighJump, Respawn, can_control
-from core.controller import JumpAction, Walking
-from core.navigation import angle_delta
-from core.runtime import control_request
-from core.winmemory import module_export
-from games import ACTIVE_GAMES, CLASSIC_GAMES, GAMES
-from games.gta_v import game
-from games.gta_v.checkpoint import Autosave, read_checkpoint
-from games.gta_v.launch import Startup
-from streaming.launch import poll_live_game
+from grand_theft_walk.core.controls import HighJump, Respawn, can_control
+from grand_theft_walk.core.controller import JumpAction, Walking
+from grand_theft_walk.core.navigation import angle_delta
+from grand_theft_walk.core.runtime import control_request
+from grand_theft_walk.core.winmemory import module_export
+from grand_theft_walk.games import ACTIVE_GAMES, CLASSIC_GAMES, GAMES
+from grand_theft_walk.games.gta_v import game
+from grand_theft_walk.games.gta_v.checkpoint import Autosave, read_checkpoint
+from grand_theft_walk.games.gta_v.launch import Startup
+from grand_theft_walk.streaming.launch import poll_live_game
 from tests.fixtures import MemoryFixture, StateTestCase, bridge_exports
 
 
@@ -29,8 +29,8 @@ class GTAVTests(StateTestCase):
                 self.subTest(interior=interior),
                 patch.object(Startup, "wait_for_story_mode", return_value=state) as wait_for_story_mode,
                 patch.object(Startup, "wait", return_value="restored"),
-                patch("games.gta_v.launch.read_checkpoint", return_value=saved) as checkpoint,
-                patch("games.gta_v.launch.request_restore", return_value=(0x10000, 1)) as restore,
+                patch("grand_theft_walk.games.gta_v.launch.read_checkpoint", return_value=saved) as checkpoint,
+                patch("grand_theft_walk.games.gta_v.launch.request_restore", return_value=(0x10000, 1)) as restore,
             ):
                 game.prepare_attach(memory, state_dir)
                 wait_for_story_mode.assert_called_once_with(allow_indoor=True)
@@ -178,7 +178,7 @@ class GTAVTests(StateTestCase):
         self.assertEqual(poll_live_game(controller, 159, 100), (controller.snapshot.return_value, None))
 
     def test_native_jump_uses_shared_takeoff_detection(self):
-        with patch("core.controls.Keys") as keys:
+        with patch("grand_theft_walk.core.controls.Keys") as keys:
             handler = HighJump(game.Game(Mock()), None, binder=None)
         ready = {"ready": True, "foreground": True, "paused": False, "controls_disabled": False,
                  "in_vehicle": False, "health": 200, "player_state": 0, "ped": 2,
@@ -197,7 +197,7 @@ class GTAVTests(StateTestCase):
                  "in_vehicle": False, "health": 200, "player_state": 0, "ped": 2,
                  "identity": "franklin", "standing": True, "in_air": False}
         for normal, action in ((True, "normal_jump"), (False, "recovery_jump")):
-            with self.subTest(normal=normal), patch("core.controls.Keys") as keys:
+            with self.subTest(normal=normal), patch("grand_theft_walk.core.controls.Keys") as keys:
                 handler = HighJump(game.Game(Mock()), None, binder=None)
                 request = dict(control_request(), recovery=True, normal=normal)
                 handler.tick(request, ready, 0.)
@@ -208,7 +208,7 @@ class GTAVTests(StateTestCase):
 
     def test_forward_progress_drives_the_recovery_sequence(self):
         for clear_on in (1, 2, 3):
-            with self.subTest(clear_on=clear_on), patch("core.controller.Keys") as keys:
+            with self.subTest(clear_on=clear_on), patch("grand_theft_walk.core.controller.Keys") as keys:
                 walker = Walking(bindings=game.WALK_KEYS, turn_multiplier=game.TURN_MULTIPLIER,
                                  turn_alignment=game.TURN_ALIGNMENT)
                 walker.terrain = game.make_terrain(None)
@@ -225,7 +225,7 @@ class GTAVTests(StateTestCase):
                         heading = state["camera_heading"]
                         state["position"]["x"] -= math.sin(heading) * distance
                         state["position"]["y"] += math.cos(heading) * distance
-                        with patch("core.controller.time.monotonic", return_value=now):
+                        with patch("grand_theft_walk.core.controller.time.monotonic", return_value=now):
                             walker.tick(state, True)
                         now += .25
 
@@ -307,7 +307,7 @@ class GTAVTests(StateTestCase):
                 self.assertTrue(walker.recovery_jump_request["normal"])
 
     def test_slide_steers_without_spending_a_jump_attempt(self):
-        with patch("core.controller.Keys") as keys:
+        with patch("grand_theft_walk.core.controller.Keys") as keys:
             walker = Walking(bindings=game.WALK_KEYS, turn_multiplier=game.TURN_MULTIPLIER,
                              turn_alignment=game.TURN_ALIGNMENT)
         walker.terrain = game.make_terrain(None)
@@ -317,7 +317,7 @@ class GTAVTests(StateTestCase):
                  "health": 200, "player_state": 0, "controls_disabled": False, "in_vehicle": False}
         for tick in range(20):
             state["position"].update(x=min(tick, 13) * .19, y=min(tick, 13) * .25)
-            with patch("core.controller.time.monotonic", return_value=tick * .25):
+            with patch("grand_theft_walk.core.controller.time.monotonic", return_value=tick * .25):
                 walker.tick(state, True)
         self.assertEqual(walker.pilot.sliding_turns, 1)
         self.assertEqual(walker.pilot.attempts, 0)
@@ -327,19 +327,19 @@ class GTAVTests(StateTestCase):
         keys.return_value.turn.assert_called()
 
     def test_downhill_motion_does_not_extend_a_landing(self):
-        with patch("core.controller.Keys"):
+        with patch("grand_theft_walk.core.controller.Keys"):
             walker = Walking(bindings=game.WALK_KEYS)
         walker.terrain = game.make_terrain(None)
         state = {"position": {"x": 0., "y": 0., "z": 0.}, "heading": 0., "camera_heading": 0.,
                  "standing": True, "ready": True, "foreground": True, "paused": False,
                  "health": 200, "player_state": 0, "ped_state": 0, "controls_disabled": False,
                  "in_vehicle": False, "landing": False, "vertical_speed": -.2}
-        with patch("core.controller.time.monotonic", return_value=0.):
+        with patch("grand_theft_walk.core.controller.time.monotonic", return_value=0.):
             walker.tick(state, True)
         walker.jump_action = JumpAction("airborne", 0., (0., 0., 4.))
         for tick in range(1, 22):
             state["position"].update(y=tick * .2, z=-tick * .05)
-            with patch("core.controller.time.monotonic", return_value=tick * .25):
+            with patch("grand_theft_walk.core.controller.time.monotonic", return_value=tick * .25):
                 walker.tick(state, True)
         self.assertIsNone(walker.jump_action)
         self.assertTrue(walker.commanded)

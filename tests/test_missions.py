@@ -8,9 +8,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from core.files import write_state
-from core.missions import CommandVoting, MissionSystem
-from core.navigation import Node, PedestrianGraph
+from grand_theft_walk.core.files import write_state
+from grand_theft_walk.core.missions import CommandVoting, MissionSystem
+from grand_theft_walk.core.navigation import Node, PedestrianGraph
 
 
 def graph_fixture():
@@ -167,7 +167,7 @@ class CommandVotingTests(StateTestCase):
         self.system.cast("bob", "no")
         self.system.cast("ALICE", "no")
         self.system.cast("alice", "yes")
-        with patch("core.missions.time.monotonic", return_value=self.system.closes_at + 1):
+        with patch("grand_theft_walk.core.missions.time.monotonic", return_value=self.system.closes_at + 1):
             self.assertIsNone(self.system.cast("charlie", "yes"))
         self.finish()
         self.execute.assert_not_called()

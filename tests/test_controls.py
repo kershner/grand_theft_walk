@@ -9,23 +9,23 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from core.controller import Controller, Walking
-from core.controls import (
+from grand_theft_walk.core.controller import Controller, Walking
+from grand_theft_walk.core.controls import (
     HOSPITAL_RESTARTS, RESTART_OVERRIDES, HighJump, Keys, NativeInput, Respawn, ViewControl, can_control,
     random_hospital,
 )
-from core.files import write_state
-from core.runtime import control_request
-from games.gta_iii import game as iii
-from games.san_andreas import game as sa
-from games.vice_city import game as vc
+from grand_theft_walk.core.files import write_state
+from grand_theft_walk.core.runtime import control_request
+from grand_theft_walk.games.gta_iii import game as iii
+from grand_theft_walk.games.san_andreas import game as sa
+from grand_theft_walk.games.vice_city import game as vc
 from tests.fixtures import MemoryFixture
 
 
 class InputTests(StateTestCase):
 
     def setUp(self):
-        self.backend = patch("core.controls.keyboard")
+        self.backend = patch("grand_theft_walk.core.controls.keyboard")
         self.keyboard = self.backend.start()
         self.addCleanup(self.backend.stop)
         self.focused = Mock(return_value=True)
@@ -40,7 +40,7 @@ class InputTests(StateTestCase):
         self.keyboard.press.assert_not_called()
         self.assertEqual(self.keyboard.release.call_count, 2)
         self.assertFalse(self.keys.held)
-        with patch("core.controls._user32.SendInput") as mouse:
+        with patch("grand_theft_walk.core.controls._user32.SendInput") as mouse:
             self.keys.turn(5)
         mouse.assert_not_called()
         self.assertFalse(self.keys.tap("enter"))
@@ -57,7 +57,7 @@ class InputTests(StateTestCase):
 
 class ViewControlTests(StateTestCase):
     def setUp(self):
-        keys_patch = patch("core.controls.Keys")
+        keys_patch = patch("grand_theft_walk.core.controls.Keys")
         self.keys = keys_patch.start().return_value
         self.addCleanup(keys_patch.stop)
         self.view = ViewControl()
@@ -131,7 +131,7 @@ class ViewControlTests(StateTestCase):
 
 class HighJumpTests(StateTestCase):
     def setUp(self):
-        self.keys_patch = patch("core.controls.Keys")
+        self.keys_patch = patch("grand_theft_walk.core.controls.Keys")
         self.key_factory = self.keys_patch.start()
         self.keys = self.key_factory.return_value
         self.addCleanup(self.keys_patch.stop)
@@ -186,7 +186,7 @@ class HighJumpTests(StateTestCase):
         self.jump.tick(expired, self.state, 10)
         self.keys.set.assert_not_called()
         self.jump.tick(self.request, self.state, 10)
-        with self.assertLogs("core.controls", level="WARNING"):
+        with self.assertLogs("grand_theft_walk.core.controls", level="WARNING"):
             self.jump.tick(self.request, self.state, 12)
         self.assertEqual(self.jump.result, 'failed')
         self.assertIsNone(self.jump.player)
@@ -212,14 +212,14 @@ class BackgroundTests(StateTestCase):
         memory.module = lambda name: {"base": 0x10000000, "size": 0x10000, "path": Path("pinned.asi")}
         memory.alive = lambda: True
         memory.write(0x10002000, struct.pack("<3I", 1, 1, 3))
-        with patch("core.controls.read_json", return_value={"sha256": "pinned", "state_rva": 0x2000}), patch("core.controls.sha256", return_value="pinned"):
+        with patch("grand_theft_walk.core.controls.read_json", return_value={"sha256": "pinned", "state_rva": 0x2000}), patch("grand_theft_walk.core.controls.sha256", return_value="pinned"):
             return NativeInput(memory), memory
 
     def test_channels_share_private_input_without_keyboard_or_mouse_events(self):
         bridge, memory = self.bridge()
         walk = bridge.keys({"forward": "w", "back": "s"})
         jump = bridge.keys({"jump": "space"})
-        with patch("core.controls.keyboard.press") as press, patch("core.controls._user32.SendInput") as mouse:
+        with patch("grand_theft_walk.core.controls.keyboard.press") as press, patch("grand_theft_walk.core.controls._user32.SendInput") as mouse:
             walk.set({"forward"})
             jump.set({"jump"})
             walk.turn(-10)
@@ -240,7 +240,7 @@ class BackgroundTests(StateTestCase):
     def test_uninstalled_native_hook_never_falls_back_to_desktop_input(self):
         bridge, memory = self.bridge()
         memory.write(bridge.address + 4, struct.pack("<I", 2))
-        with patch("core.controls.read_json", return_value={"sha256": "pinned", "state_rva": 0x2000}), patch("core.controls.sha256", return_value="pinned"):
+        with patch("grand_theft_walk.core.controls.read_json", return_value={"sha256": "pinned", "state_rva": 0x2000}), patch("grand_theft_walk.core.controls.sha256", return_value="pinned"):
             with self.assertRaisesRegex(RuntimeError, "refusing desktop input"):
                 NativeInput(memory)
 
@@ -255,7 +255,7 @@ class HospitalTests(StateTestCase):
                 with self.subTest(game=game, hospital=hospital):
                     memory = MemoryFixture()
                     memory.write(flag_at, b"\0")
-                    with patch("core.controls.random.choice", return_value=hospital) as choose:
+                    with patch("grand_theft_walk.core.controls.random.choice", return_value=hospital) as choose:
                         random_hospital(memory, game)
                     choose.assert_called_once_with(hospitals)
                     self.assertEqual(memory.read(position_at, 12), struct.pack("<3f", *hospital[:3]))
@@ -270,7 +270,7 @@ class HospitalTests(StateTestCase):
                 memory.write(heading_at, struct.pack("<f", 90))
                 memory.write(flag_at, b"\x01")
                 hospital = HOSPITAL_RESTARTS[game][0]
-                with patch("core.controls.random.choice", return_value=hospital):
+                with patch("grand_theft_walk.core.controls.random.choice", return_value=hospital):
                     random_hospital(memory, game)
                 self.assertEqual(memory.read(position_at, 12), struct.pack("<3f", *hospital[:3]))
                 self.assertEqual(memory.read(heading_at, 4), struct.pack("<f", hospital[3]))
@@ -302,7 +302,7 @@ class RespawnTests(StateTestCase):
 
 
     def test_rejects_expired_other_session_and_already_dead_requests(self):
-        with patch('core.controls.random_hospital'):
+        with patch('grand_theft_walk.core.controls.random_hospital'):
             for request in (dict(self.request, session='old'), dict(self.request, issued=time.time()-11)):
                 self.assertFalse(self.respawn.tick(request, self.state, 10))
             self.assertFalse(self.respawn.tick(self.request, dict(self.state, health=0), 10))
@@ -311,7 +311,7 @@ class RespawnTests(StateTestCase):
 
     def test_normal_death_selects_once_and_selects_again_for_the_next_death(self):
         for game in HOSPITAL_RESTARTS:
-            with self.subTest(game=game), patch('core.controls.random_hospital') as choose:
+            with self.subTest(game=game), patch('grand_theft_walk.core.controls.random_hospital') as choose:
                 self.setUp()
                 self.game.mem.profile.id = game
                 dead = dict(self.state, health=0)
@@ -329,7 +329,7 @@ class RespawnTests(StateTestCase):
                 self.game.kill_player.assert_not_called()
 
     def test_requested_respawn_does_not_select_again_when_death_is_observed(self):
-        with patch('core.controls.random_hospital') as choose:
+        with patch('grand_theft_walk.core.controls.random_hospital') as choose:
             self.respawn.tick(self.request, self.state, 10)
             self.respawn.tick(self.request, dict(self.state, health=0), 11)
             choose.assert_not_called()  # kill_player already chose the hospital.
@@ -460,7 +460,7 @@ class ControllerRespawnTests(StateTestCase):
             self.assertIsNone(controller.automatic_respawn(state, now))
 
     def test_resetting_local_recovery_cycle_does_not_delay_no_progress_respawn(self):
-        from core.terrain import WalkingPilot
+        from grand_theft_walk.core.terrain import WalkingPilot
 
         controller, state = self.stationary_controller()
         controller.movement.pilot = WalkingPilot(SimpleNamespace())
@@ -525,8 +525,8 @@ class ControllerRespawnTests(StateTestCase):
             game.kill_player.return_value = True
             autosave = Mock()
             autosave.tick.return_value = False
-            with patch('core.controller.Keys'), patch('core.controller.HighJump'), \
-                    patch('core.controller.ViewControl'), patch('core.controller.Hotkeys') as hotkeys:
+            with patch('grand_theft_walk.core.controller.Keys'), patch('grand_theft_walk.core.controller.HighJump'), \
+                    patch('grand_theft_walk.core.controller.ViewControl'), patch('grand_theft_walk.core.controller.Hotkeys') as hotkeys:
                 hotkeys.return_value.pressed.return_value = []
                 controller = Controller(memory, args, backend, lambda mem: None, lambda *a: autosave)
                 self.assertFalse(controller.settings['protection'])
@@ -594,7 +594,7 @@ class ClassicTurningTests(StateTestCase):
 
     def configure(self, backend):
         self.backend = backend
-        with patch("core.controller.Keys"):
+        with patch("grand_theft_walk.core.controller.Keys"):
             self.walking = Walking(bindings={"forward": "w", "back": "s"},
                                    turn_multiplier=getattr(backend, "TURN_MULTIPLIER", 1))
         self.keys = self.walking.keys
@@ -611,7 +611,7 @@ class ClassicTurningTests(StateTestCase):
         self.state["heading"] = self.state["camera_heading"]
 
     def tick(self, now, enabled=False):
-        with patch("core.controller.time.monotonic", return_value=now):
+        with patch("grand_theft_walk.core.controller.time.monotonic", return_value=now):
             return self.walking.tick(self.state, enabled)
 
     def test_numbered_turns_finish_smoothly_in_both_directions_while_stopped(self):

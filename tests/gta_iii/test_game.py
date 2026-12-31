@@ -4,12 +4,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from core import session
-from core.classic import main_pedestrian_network
-from core.files import sha256
-from core.saves import seed_checkpoint
-from games.gta_iii import game as iii
-from games.gta_iii import launch
+from grand_theft_walk.core import session
+from grand_theft_walk.core.classic import main_pedestrian_network
+from grand_theft_walk.core.files import sha256
+from grand_theft_walk.core.saves import seed_checkpoint
+from grand_theft_walk.games.gta_iii import game as iii
+from grand_theft_walk.games.gta_iii import launch
 from tests.fixtures import MemoryFixture, classic_checkpoint as checkpoint
 
 

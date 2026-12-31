@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-from core.files import StateStore, write_state, read_state, state_exists, delete_state, state_paths
+from grand_theft_walk.core.files import StateStore, write_state, read_state, state_exists, delete_state, state_paths
 
 
 def publish_controls(database):
@@ -57,8 +57,8 @@ class ExplorationTrailTests(StateTestCase):
     def test_massive_trail_is_indexed_persistent_and_saved_incrementally(self):
         import sqlite3
         from contextlib import closing
-        from core.exploration import ExploreNavigator
-        from core.navigation import RECENT_TRAIL_POINTS
+        from grand_theft_walk.core.exploration import ExploreNavigator
+        from grand_theft_walk.core.navigation import RECENT_TRAIL_POINTS
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'exploration'
             navigator = ExploreNavigator(memory_path=path)
@@ -90,13 +90,13 @@ class ExplorationTrailTests(StateTestCase):
 
     def test_failed_sql_keeps_pending_trail_for_retry(self):
         import sqlite3
-        from core.exploration import ExploreNavigator
+        from grand_theft_walk.core.exploration import ExploreNavigator
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'exploration'
             navigator = ExploreNavigator(memory_path=path)
             navigator.recent_ground.append((300,0,0))
             with patch.object(navigator.store,'connect',side_effect=sqlite3.OperationalError('locked')):
-                with self.assertLogs('core.exploration',level='WARNING'):
+                with self.assertLogs('grand_theft_walk.core.exploration',level='WARNING'):
                     navigator.save_memory(1,force=True)
             self.assertEqual(list(navigator.recent_ground.pending),[(300,0,0)])
             navigator.save_memory(2,force=True)
@@ -108,7 +108,7 @@ class ExplorationTrailTests(StateTestCase):
 
 class NavigationBoundaryTests(StateTestCase):
     def test_jump_boundary_survives_coverage_save_and_reload(self):
-        from core.exploration import ExploreNavigator
+        from grand_theft_walk.core.exploration import ExploreNavigator
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'exploration'
             navigator = ExploreNavigator(memory_path=path)
@@ -124,8 +124,8 @@ class NavigationBoundaryTests(StateTestCase):
     def test_handoff_restores_course_only_near_saved_position(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from core.files import NavigationHistory
-        from core.terrain import WalkingPilot
+        from grand_theft_walk.core.files import NavigationHistory
+        from grand_theft_walk.core.terrain import WalkingPilot
         with tempfile.TemporaryDirectory() as folder:
             terrain = SimpleNamespace(enabled=False, sensor=Mock(), water=None)
             path = Path(folder) / 'navigation'
@@ -145,8 +145,8 @@ class NavigationBoundaryTests(StateTestCase):
     def test_handoff_expires_route_samples_with_the_same_distance_independently(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from core.files import NavigationHistory
-        from core.terrain import WalkingPilot
+        from grand_theft_walk.core.files import NavigationHistory
+        from grand_theft_walk.core.terrain import WalkingPilot
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'navigation'
             history = NavigationHistory(path)

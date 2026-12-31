@@ -4,19 +4,19 @@ import math
 from unittest.mock import Mock, patch
 
 from tests.fixtures import StateTestCase
-from core.controller import JumpAction, RecoverySweep, Walking
-from core.files import NavigationHistory
-from core.navigation import Node, PedestrianGraph, RecoveryEpisode, angle_delta
-from core.terrain import TerrainProbe, WalkingPilot
-from games.gta_iii import game as gta_iii
-from games.gta_iv import game as gta_iv
-from games.gta_v import game as gta_v
-from games.san_andreas import game as san_andreas
-from games.vice_city import game as vice_city
-from games.gta_iv.game import RECOVERY_TUNING as GTA_IV_RECOVERY_TUNING
-from games.gta_v.game import RECOVERY_TUNING as GTA_V_RECOVERY_TUNING
-from games.gta_v.game import TURN_ALIGNMENT as GTA_V_TURN_ALIGNMENT
-from games.vice_city.game import RECOVERY_TUNING as VICE_CITY_RECOVERY_TUNING
+from grand_theft_walk.core.controller import JumpAction, RecoverySweep, Walking
+from grand_theft_walk.core.files import NavigationHistory
+from grand_theft_walk.core.navigation import Node, PedestrianGraph, RecoveryEpisode, angle_delta
+from grand_theft_walk.core.terrain import TerrainProbe, WalkingPilot
+from grand_theft_walk.games.gta_iii import game as gta_iii
+from grand_theft_walk.games.gta_iv import game as gta_iv
+from grand_theft_walk.games.gta_v import game as gta_v
+from grand_theft_walk.games.san_andreas import game as san_andreas
+from grand_theft_walk.games.vice_city import game as vice_city
+from grand_theft_walk.games.gta_iv.game import RECOVERY_TUNING as GTA_IV_RECOVERY_TUNING
+from grand_theft_walk.games.gta_v.game import RECOVERY_TUNING as GTA_V_RECOVERY_TUNING
+from grand_theft_walk.games.gta_v.game import TURN_ALIGNMENT as GTA_V_TURN_ALIGNMENT
+from grand_theft_walk.games.vice_city.game import RECOVERY_TUNING as VICE_CITY_RECOVERY_TUNING
 
 
 import tests.test_movement as movement_tests
@@ -30,7 +30,7 @@ class RecoveryTests(StateTestCase):
     def movement(self, **recovery_tuning):
         graph = PedestrianGraph([Node((0, 0), (0., 0., 0.), (((0, 1), False),)),
                                  Node((0, 1), (0., 20., 0.), (((0, 0), False),))])
-        with patch('core.controller.Keys'):
+        with patch('grand_theft_walk.core.controller.Keys'):
             movement = Walking(graph, **recovery_tuning)
         movement.keys.held = set()
         movement.keys.set.side_effect = lambda desired: setattr(movement.keys, 'held', set(desired))
@@ -41,7 +41,7 @@ class RecoveryTests(StateTestCase):
         return movement
 
     def tick(self, movement, now, enabled=True):
-        with patch('core.controller.time.monotonic', return_value=now):
+        with patch('grand_theft_walk.core.controller.time.monotonic', return_value=now):
             return movement.tick(self.state, enabled)
 
     def test_camera_steers_clear_walking_but_preserves_hazard_detour(self):

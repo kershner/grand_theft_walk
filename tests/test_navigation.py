@@ -8,9 +8,9 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from core.exploration import ExploreNavigator
+from grand_theft_walk.core.exploration import ExploreNavigator
 
-from core.navigation import (
+from grand_theft_walk.core.navigation import (
     Node,
     PedestrianGraph,
     SmoothTurn,
@@ -55,7 +55,7 @@ class WaterMapTests(unittest.TestCase):
             self.assertEqual(water.level(-508., -578.), 0.)
 
             path.write_bytes(b'\x00')
-            with self.assertLogs('core.navigation', level='WARNING'):
+            with self.assertLogs('grand_theft_walk.core.navigation', level='WARNING'):
                 fallback = WaterMap(sensor)
             self.assertEqual(fallback.level(-675., -633.), 0.)
 
