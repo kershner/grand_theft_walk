@@ -1,41 +1,43 @@
 # Grand Theft Walk
 
-## Install / repair
+![Grand Theft Walk gameplay](misc/gameplay.webp)
 
-Requires the activated **classic Rockstar Launcher editions**, Python 3.10+, and DirectX.
-Extract the full suite ZIP. Close the games and Rockstar Launcher, then run these
-commands in PowerShell from the extracted folder. Accept the administrator prompt.
+A live walk through GTA III, Vice City, San Andreas, GTA IV, and GTA V. Twitch chat can steer, switch cameras, or tune the radio.
 
-```powershell
-.\Setup.cmd -Action Install
-.\Setup.cmd -Action Repair -Game <game>
-```
+[Watch on Twitch](https://www.twitch.tv/grandtheftwalk)
 
-Use `san_andreas`, `gta_iii` or `vice_city` for `<game>`. First setup needs internet for Python packages.
-From a source checkout, use `.\build\setup\Setup.cmd` instead of `.\Setup.cmd`.
+## Chat controls
 
-## Run
+| Try | What it does |
+| --- | --- |
+| `!walk` / `!stop` | Start or stop walking |
+| `!left` / `!right` | Turn the walker |
+| `!forward 3` / `!back 3` | Walk forward or backward for three seconds |
+| `!up` / `!down` / `!center` | Adjust or level the view |
+| `!camera` / `!jump` | Switch between first and third person, or jump |
+| `!radio next` / `!song` | Change the station or check what's playing |
+| `!respawn` | Start a respawn vote |
+| `!info` | Check the location, in-game time, weather, and stream status |
 
-Launch the game and local chat controls:
+Commands vary by game. Type **`!help`** for the current list or **`!help radio`** for details on a command.
 
-```powershell
-& ".\Start Grand Theft Walk.cmd" --mode dev --game <game>
-```
+## How the stream works
 
-For Twitch chat and OBS streaming:
+- **Walking** · Explores new areas, remembers where it’s been, and tries to recover when stuck.
+- **Chat** · Controls movement, camera, and radio. Viewers vote on destinations and respawns.
+- **Broadcasts** · Runs scheduled sessions and switches OBS between countdowns, gameplay, and breaks.
+- **Clips** · Can post Twitch clips to Bluesky and Threads.
+- **Local controls** · Runs chat commands in a browser and maps the walker’s position, recent route, and covered ground.
 
-```powershell
-& ".\Start Grand Theft Walk.cmd" --mode prod --game <game>
-```
+## Technical overview
 
-## Installed mods
-
-- **San Andreas:** SilentPatch, SkyGfx (PS2 preset and timecycle), Widescreen Fix,
-  GInput, ZMenu (first-person camera), Project2DFX + Open Limit Adjuster,
-  Ultimate ASI Loader, classic 1.0 compatibility executable.
-- **Vice City:** SilentPatch + DDraw fix, SkyGfx (PS2 lighting/water), Widescreen Fix,
-  Project2DFX + Open Limit Adjuster, D3D8-to-D3D9 wrapper, Ultimate ASI Loader,
-  First Person View Mod (GenuisZ), classic 1.0 compatibility executable.
-- **GTA III:** SilentPatch + DDraw fix, Widescreen Fix, D3D8-to-D3D9 wrapper,
-  Ultimate ASI Loader, The First Person View for III (GeniusZ), classic 1.1
-  compatibility executable. SkyGfx 3 and Project2DFX require 1.0 and are excluded.
+- **Sessions.** Selects the scheduled game and coordinates game, chat, and OBS readiness.  
+  [Launcher](streaming/launch.py) · [Game profiles and backends](games/)
+- **Navigation.** Plans pedestrian routes, tracks visited cells, and recovers from stalls.  
+  [Controller](core/controller.py) · [Navigation graph](core/navigation.py) · [Exploration tracker](core/exploration.py)
+- **Chat.** Parses commands, checks game capabilities, and tallies mission votes.  
+  [Command handlers](chat/bot.py) · [Mission voting](core/missions.py)
+- **Broadcast.** Configures OBS scenes and countdowns and publishes Twitch clips.  
+  [OBS configuration](streaming/obs.py) · [Clip publishing](streaming/social.py)
+- **Local panel.** Runs chat commands in a browser and maps the walker’s route and coverage.  
+  [Web routes](chat/dev.py) · [Map UI](chat/templates/dev_control.html)
