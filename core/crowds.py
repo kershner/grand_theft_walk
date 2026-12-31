@@ -7,7 +7,7 @@ from core.winmemory import RuntimeChanges, k32, module_export
 
 
 MODES = {"sparse": (.35, 1), "normal": (1.0, 0), "busy": (1.5, 2)}
-ACTIONS = {"elvis": 1, "beach": 2, "panic": 3}
+ACTIONS = {"elvis": 1, "beach": 2, "panic": 3, "panic-off": 4}
 
 
 class Crowds:
@@ -21,18 +21,20 @@ class Crowds:
         self.options = list(MODES) if self.address or self.bridge else []
         if self.theme:
             self.options.append("panic")
+            if self.find_export("GTW.BackgroundInput.asi", "GTWCrowdPanicOff", 4):
+                self.options.append("panic-off")
             if config.get("CROWD_THEME_BRIDGE"):
                 self.options.extend(("elvis", "beach"))
         self.changes = RuntimeChanges(memory)
         self.mode = "normal"
         self.last_request = None
 
-    def find_export(self, bridge, symbol):
+    def find_export(self, bridge, symbol, size=8):
         if bridge:
             try:
                 module = self.memory.module(bridge)
                 if module is not None:
-                    return module_export(self.memory, module, symbol, 8)
+                    return module_export(self.memory, module, symbol, size)
             except (OSError, ValueError, RuntimeError):
                 pass  # Older bridges do not export the optional crowds control.
         return None

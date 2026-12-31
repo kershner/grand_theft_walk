@@ -344,11 +344,137 @@ __declspec(dllexport) struct {
     volatile DWORD issued;
 } GTWCrowdAction;
 
+/* Advertise the undo action only to controllers using this bridge version. */
+__declspec(dllexport) DWORD GTWCrowdPanicOff = 1;
+
+#define PANIC_TYPES 19
+#define PANIC_PED_LIMIT 2000
+typedef struct {
+    DWORD before[5], changed[5];
+} PanicRelationship;
+typedef struct {
+    PanicRelationship relationship;
+    BYTE generation;
+} PanicPed;
+typedef struct {
+    BYTE *objects, *flags;
+    int count;
+} PanicPedPool;
+typedef enum { PANIC_CAPTURE, PANIC_COMPARE, PANIC_RESTORE } PanicPhase;
+
+static PanicRelationship panic_types[PANIC_TYPES];
+static PanicPed panic_peds[PANIC_PED_LIMIT];
+static PanicPedPool *panic_pool;
+static BYTE *panic_objects, *panic_flags;
+static DWORD *panic_table;
+static BYTE panic_active, panic_riot_before;
+static DWORD panic_chaos_before;
+static int panic_ped_count;
+
+static DWORD *panic_type(int index) {
+    if (GTWInput.game == 1) return *(DWORD **)0xC0BBE8 + (index + 4) * 5;
+    return (*(DWORD **)(GTWInput.game == 2 ? 0xA0DA64 + (index + 4) * 4
+                                           : 0x94174C + (index + 4) * 4)) + 6;
+}
+
+static PanicPedPool *panic_sa_pool(void) {
+    PanicPedPool *pool = *(PanicPedPool **)0xB74490;
+    if (!pool || !pool->objects || !pool->flags
+            || pool->count < 0 || pool->count > PANIC_PED_LIMIT) return NULL;
+    return pool;
+}
+
+static DWORD *panic_sa_ped(PanicPedPool *pool, int index) {
+    BYTE *ped = pool->objects + index * 0x7C4;
+    if ((pool->flags[index] & 0x80) || *(DWORD *)(ped + 0x598) < 4) return NULL;
+    return (DWORD *)(ped + 0x4E0);
+}
+
+static void panic_relationship(PanicRelationship *saved, DWORD *current, int words, PanicPhase phase) {
+    int i;
+    for (i = 0; i < words; i++) {
+        if (phase == PANIC_CAPTURE) saved->before[i] = current[i];
+        else if (phase == PANIC_COMPARE) saved->changed[i] = saved->before[i] ^ current[i];
+        else current[i] = (current[i] & ~saved->changed[i]) | (saved->before[i] & saved->changed[i]);
+    }
+}
+
+/* A ped spawned during panic may have copied its type's entire relationship
+   record. Only undo that copy when the record still matches it exactly. */
+static void panic_restore_spawn(DWORD *relationship) {
+    DWORD kind = *(DWORD *)((BYTE *)relationship + (0x598 - 0x4E0));
+    int i;
+    PanicRelationship *saved;
+    if (kind < 4 || kind >= 4 + PANIC_TYPES) return;
+    saved = &panic_types[kind - 4];
+    for (i = 0; i < 5; i++)
+        if (relationship[i] != (saved->before[i] ^ saved->changed[i])) return;
+    memcpy(relationship, saved->before, sizeof(saved->before));
+}
+
+static void panic_relationships(PanicPhase phase) {
+    int i, limit = GTWInput.game == 1 ? PANIC_TYPES : 17;
+    int words = GTWInput.game == 1 ? 5 : 1;
+    PanicPedPool *pool;
+    if (GTWInput.game != 1 || panic_table == *(DWORD **)0xC0BBE8)
+        for (i = 0; i < limit; i++)
+            panic_relationship(&panic_types[i], panic_type(i), words, phase);
+    if (GTWInput.game != 1) return;
+    pool = panic_sa_pool();
+    if (!pool || pool != panic_pool || pool->objects != panic_objects || pool->flags != panic_flags)
+        return;
+    for (i = 0; i < pool->count; i++) {
+        DWORD *relationship = panic_sa_ped(pool, i);
+        if (!relationship) {
+            if (phase == PANIC_CAPTURE) panic_peds[i].generation = 0x80;
+            continue;
+        }
+        if (phase == PANIC_CAPTURE) panic_peds[i].generation = pool->flags[i];
+        if (i < panic_ped_count && panic_peds[i].generation == pool->flags[i])
+            panic_relationship(&panic_peds[i].relationship, relationship, words, phase);
+        else if (phase == PANIC_RESTORE && panic_table == *(DWORD **)0xC0BBE8)
+            panic_restore_spawn(relationship);
+    }
+}
+
+static void panic_stop(void) {
+    if (!panic_active) return;
+    panic_relationships(PANIC_RESTORE);
+    if (GTWInput.game == 1) *(BYTE *)0x96913E = 0;
+    if (GTWInput.game == 2) {
+        DWORD *chaos = (DWORD *)0x9B5F8C;
+        if (*chaos >= panic_chaos_before && *chaos - panic_chaos_before >= 1000)
+            *chaos -= 1000;
+        *(BYTE *)0xA10B2E = panic_riot_before;
+    }
+    panic_active = 0;
+}
+
 static void crowd_theme_update(void) {
     LONG action;
     if (!GTWCrowdAction.action || !playable()) return;
     action = InterlockedExchange(&GTWCrowdAction.action, 0);
     if (GetTickCount() - GTWCrowdAction.issued >= 1000) return;
+    if (action == 4) {
+        panic_stop();
+        return;
+    }
+    if (action == 3) {
+        if (panic_active) return;
+        if (GTWInput.game == 1) {
+            panic_table = *(DWORD **)0xC0BBE8;
+            panic_pool = panic_sa_pool();
+            if (!panic_table || !panic_pool || *(BYTE *)0x96913E) return;
+            panic_objects = panic_pool->objects;
+            panic_flags = panic_pool->flags;
+            panic_ped_count = panic_pool->count;
+        }
+        if (GTWInput.game == 2) {
+            panic_riot_before = *(BYTE *)0xA10B2E;
+            panic_chaos_before = *(DWORD *)0x9B5F8C;
+        }
+        panic_relationships(PANIC_CAPTURE);
+    }
     if (action == 3 && GTWInput.game == 3)
         ((void (__cdecl *)(void))0x491280)(); /* GTA III 1.1 MayhemCheat */
     else if (action == 3 && GTWInput.game == 2) {
@@ -365,6 +491,10 @@ static void crowd_theme_update(void) {
         ((void (__cdecl *)(void))0x4391D0)(); /* ElvisLivesCheat */
     else if (action == 2 && GTWInput.game == 1)
         ((void (__cdecl *)(void))0x439230)(); /* BeachPartyCheat */
+    if (action == 3) {
+        panic_relationships(PANIC_COMPARE);
+        panic_active = 1;
+    }
 }
 
 #include "explode.h"

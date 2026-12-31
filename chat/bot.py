@@ -435,7 +435,9 @@ class ChatBot:
                 help_text = f"!cheats {category} <{'|'.join(options)}> • {description}"
                 if "beach" in options:
                     help_text += " Elvis and beach toggle native themes. Beach also changes clothes, weather, and traffic."
-                if "panic" in options:
+                if "panic-off" in options:
+                    help_text += " Panic starts pedestrian fights. Panic-off restores crowd behavior. Fights already underway may take time to end."
+                elif "panic" in options:
                     help_text += " Panic starts pedestrian fights. Reload for a clean reset."
                 return help_text
             self.control.request(name, args, expected_session=state.get("session"))
